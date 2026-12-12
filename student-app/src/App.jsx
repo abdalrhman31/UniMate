@@ -1958,7 +1958,9 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
           <button
             className={`nav-link${activeSection === 'reports' ? ' selected' : ''}`}
             type="button"
-            onClick={() => {
+            data-chatbot-description="Students can use this feature to report broken items, maintenance problems, or other campus issues. Open Report an Issue from the sidebar, describe the problem, optionally attach a photo, and submit the report. Students can also follow the report status."
+
+              onClick={() => {
               setIsSidebarOpen(false);
               setActiveSection('reports');
               setPostMessage('');
@@ -3430,6 +3432,7 @@ await loadCampusReports();
 
       {/* الشات بوت العائم مع الوصول الكامل لبيانات النظام */}
       <ChatbotWidget
+      userToken={userToken}
         contextData={{
           studentName,
           courses: semesterCourses,
