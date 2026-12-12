@@ -1198,28 +1198,114 @@ app.delete('/api/admin/email-news-drafts/:id', requireAdmin, async (req, res) =>
 });
 
 // 4. COURSES ROUTES
-app.get('/api/courses', async (req, res) => {
+const validateSemesterCourse = (body = {}) => {
+  const credits = Number(body.credits);
+  if (!Number.isSafeInteger(credits) || credits < 1 || credits > 30) {
+    throw new Error('Credit hours must be a whole number between 1 and 30.');
+  }
+  return {
+    name: getRequiredText(body.name, 'Course name', 100),
+    credits,
+    schedule: getRequiredText(body.schedule, 'Class schedule', 50),
+    location: getRequiredText(body.location, 'Class location', 50),
+    instructor: getOptionalText(body.instructor, 'Instructor', 100),
+  };
+};
+
+app.get('/api/courses', requireUser, async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM courses ORDER BY id ASC');
+    const [rows] = await pool.query(
+      `SELECT id, course_name AS name, credit_hours AS credits,
+              schedule_time AS schedule, room AS location, instructor
+       FROM courses
+       WHERE user_id = ?
+       ORDER BY id ASC`,
+      [req.student.id],
+    );
     res.json(rows);
-  } catch (err) {
-    console.error('Courses fetch error:', err.message);
-    res.status(500).json({ error: 'Database query failed' });
+  } catch (error) {
+    console.error('Could not load the signed-in student’s courses.', error);
+    res.status(500).json({ error: 'Could not load your saved courses.' });
   }
 });
 
-app.post('/api/courses', async (req, res) => {
-  const { name, credits, schedule, location, instructor } = req.body;
+app.post('/api/courses', requireUser, async (req, res) => {
+  try {
+    const course = validateSemesterCourse(req.body || {});
+    const [result] = await pool.query(
+      `INSERT INTO courses
+       (course_name, credit_hours, schedule_time, room, instructor, user_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        course.name,
+        course.credits,
+        course.schedule,
+        course.location,
+        course.instructor,
+        req.student.id,
+      ],
+    );
+    res.status(201).json({ ...course, id: result.insertId });
+  } catch (error) {
+    if (error instanceof Error && !error.code) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('Could not save a student course.', error);
+    res.status(500).json({ error: 'Could not save this course.' });
+  }
+});
+
+app.put('/api/courses/:id', requireUser, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'A valid course ID is required.' });
+
+  try {
+    const course = validateSemesterCourse(req.body || {});
+    const [result] = await pool.query(
+      `UPDATE courses
+       SET course_name = ?, credit_hours = ?, schedule_time = ?, room = ?, instructor = ?
+       WHERE id = ? AND user_id = ?`,
+      [
+        course.name,
+        course.credits,
+        course.schedule,
+        course.location,
+        course.instructor,
+        id,
+        req.student.id,
+      ],
+    );
+    if (!result.affectedRows) {
+      const [rows] = await pool.query(
+        'SELECT id FROM courses WHERE id = ? AND user_id = ?',
+        [id, req.student.id],
+      );
+      if (!rows.length) return res.status(404).json({ error: 'Course not found.' });
+    }
+    res.json({ ...course, id });
+  } catch (error) {
+    if (error instanceof Error && !error.code) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('Could not update a student course.', error);
+    res.status(500).json({ error: 'Could not update this course.' });
+  }
+});
+
+app.delete('/api/courses/:id', requireUser, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'A valid course ID is required.' });
 
   try {
     const [result] = await pool.query(
-      'INSERT INTO courses (name, credits, schedule, location, instructor) VALUES (?, ?, ?, ?, ?)',
-      [name, credits, schedule, location, instructor]
+      'DELETE FROM courses WHERE id = ? AND user_id = ?',
+      [id, req.student.id],
     );
-    res.status(201).json({ message: 'Course created successfully', id: result.insertId });
-  } catch (err) {
-    console.error('Course insert error:', err.message);
-    res.status(500).json({ error: err.message });
+    if (!result.affectedRows) return res.status(404).json({ error: 'Course not found.' });
+    res.status(204).end();
+  } catch (error) {
+    console.error('Could not remove a student course.', error);
+    res.status(500).json({ error: 'Could not remove this course.' });
   }
 });
 
@@ -1256,6 +1342,9 @@ app.post('/api/lost-found', async (req, res) => {
     ? date_lost_found
     : new Date().toISOString().split('T')[0];
   const itemType = type || 'found';
+  if (!['lost', 'found'].includes(itemType)) {
+    return res.status(400).json({ error: 'Item type must be lost or found.' });
+  }
 
   try {
     let validUserId = user_id;
@@ -1291,7 +1380,7 @@ app.post('/api/lost-found', async (req, res) => {
     ]);
 
     console.log('Successfully saved item to MySQL with ID:', result.insertId);
-    res.status(201).json({ message: 'Item posted successfully', id: result.insertId });
+    res.status(201).json({ message: 'Item posted successfully', id: result.insertId, type: itemType });
   } catch (err) {
     console.error('MySQL Insert Error Details:', err.message);
     res.status(500).json({ error: err.message });
@@ -1308,21 +1397,33 @@ app.put('/api/lost-found/:id', requireAdmin, async (req, res) => {
     const description = getOptionalText(req.body.description, 'Description', 10000);
     const date = getDateValue(req.body.date_lost_found, 'Date found');
     const contact = getOptionalText(req.body.contact_info, 'Contact details', 255);
+    const type = req.body.type === undefined
+      ? null
+      : getRequiredText(req.body.type, 'Item type', 10);
+    if (type !== null && !['lost', 'found'].includes(type)) {
+      return res.status(400).json({ error: 'Item type must be lost or found.' });
+    }
     const hasImage = Object.prototype.hasOwnProperty.call(req.body, 'image_path');
     const image = hasImage ? getOptionalText(req.body.image_path, 'Image', 255) : undefined;
-    const updateQuery = image === undefined
-      ? 'UPDATE lost_found_items SET title = ?, category = ?, location = ?, description = ?, date_lost_found = ?, contact_info = ? WHERE id = ?'
-      : 'UPDATE lost_found_items SET title = ?, category = ?, location = ?, description = ?, date_lost_found = ?, contact_info = ?, image_path = ? WHERE id = ?';
+    const updateFields = ['title = ?', 'category = ?', 'location = ?', 'description = ?', 'date_lost_found = ?', 'contact_info = ?'];
     const updateValues = [title, category, location, description, date, contact];
-    if (image !== undefined) updateValues.push(image);
+    if (type !== null) {
+      updateFields.unshift('type = ?');
+      updateValues.unshift(type);
+    }
+    if (image !== undefined) {
+      updateFields.push('image_path = ?');
+      updateValues.push(image);
+    }
+    const updateQuery = `UPDATE lost_found_items SET ${updateFields.join(', ')} WHERE id = ?`;
     updateValues.push(id);
     const [result] = await pool.query(updateQuery, updateValues);
     if (!result.affectedRows) {
       const [existing] = await pool.query('SELECT id FROM lost_found_items WHERE id = ?', [id]);
       if (!existing.length) return res.status(404).json({ error: 'Lost and found listing not found.' });
     }
-    const [rows] = await pool.query('SELECT image_path FROM lost_found_items WHERE id = ?', [id]);
-    res.json({ id, title, category, location, description, date_lost_found: date, contact_info: contact, image_path: rows[0].image_path });
+    const [rows] = await pool.query('SELECT type, image_path FROM lost_found_items WHERE id = ?', [id]);
+    res.json({ id, type: rows[0].type, title, category, location, description, date_lost_found: date, contact_info: contact, image_path: rows[0].image_path });
   } catch (error) {
     if (error instanceof Error && !error.code) {
       return res.status(400).json({ error: error.message });
@@ -1774,6 +1875,102 @@ const getReportPhotoExtension = (file) => {
 
   throw new Error('Please upload a valid JPG, PNG, or WEBP image.');
 };
+
+const uploadSchedulePhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1
+  },
+  fileFilter: (req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Only JPG, PNG, and WEBP images are allowed.'));
+    }
+    callback(null, true);
+  }
+});
+
+app.post('/api/courses/import-schedule', requireUser, (req, res) => {
+  uploadSchedulePhoto.single('photo')(req, res, async (uploadError) => {
+    if (uploadError) {
+      const status = uploadError.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      return res.status(status).json({ error: uploadError.message });
+    }
+    if (!req.file) return res.status(400).json({ error: 'Choose a schedule photo to upload.' });
+    if (!ai) return res.status(503).json({ error: 'Schedule photo reading is unavailable because Gemini is not configured.' });
+
+    try {
+      getReportPhotoExtension(req.file);
+      const response = await ai.models.generateContent({
+        model:  'gemini-3.5-flash-lite',
+        contents: [
+          {
+            inlineData: {
+              mimeType: req.file.mimetype,
+              data: req.file.buffer.toString('base64')
+            }
+          },
+          {
+              text: `Read the MyGJU timetable row by row. Return only a JSON object
+with a "courses" array. Each course must have "name", "credits",
+"schedule", "location", and "instructor".
+
+The "Days/Times" column is between "Credit Hours" and "Room ID".
+Read every meeting inside that cell. Each meeting shows a day,
+a start time, and an end time. AM or PM may wrap to the line below
+its time. Attach it to that time and keep the original AM or PM.
+
+Return "schedule" as one string. Group days with identical times,
+for example "Sun, Tue 10:00 AM–11:30 AM". Separate different time
+ranges with "; ". Keep day abbreviations short.
+
+Read "location" from "Room ID". If a course has different rooms,
+pair rooms and meetings in their listed order and include the days
+for each room. If every meeting uses the same room, list it once.
+Use null only for details that are missing or unreadable.
+Do not invent entries or copy the example into the result.`,
+          }
+        ]
+      });
+
+      const responseText = response?.text?.trim();
+      if (!responseText) {
+        return res.status(422).json({ error: 'No course details could be read from this photo.' });
+      }
+
+      const jsonText = responseText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim();
+      let parsed;
+      try {
+        parsed = JSON.parse(jsonText);
+      } catch {
+        return res.status(502).json({ error: 'The schedule reader returned an unreadable result. Please try a clearer photo.' });
+      }
+      if (!parsed || !Array.isArray(parsed.courses)) {
+        return res.status(502).json({ error: 'The schedule reader returned an invalid course list.' });
+      }
+
+      const courses = parsed.courses
+        .filter((course) => course && typeof course.name === 'string' && course.name.trim())
+        .slice(0, 40)
+        .map((course) => ({
+          name: course.name.trim().slice(0, 80),
+          credits: typeof course.credits === 'number' && Number.isFinite(course.credits) ? course.credits : null,
+          schedule: typeof course.schedule === 'string' ? course.schedule.trim().slice(0, 100) : null,
+          location: typeof course.location === 'string' ? course.location.trim().slice(0, 100) : null,
+          instructor: typeof course.instructor === 'string' ? course.instructor.trim().slice(0, 80) : null
+        }));
+
+      res.json({ courses });
+    } catch (error) {
+      console.error('Could not read courses from the uploaded schedule photo.', error);
+      res.status(502).json({ error: 'Could not read the schedule photo. Please try again with a clearer image.' });
+    }
+  });
+});
+
 // Student submits a new report
 app.post('/api/reports', requireUser, (req, res, next) => {
 

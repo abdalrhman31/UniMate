@@ -12,6 +12,7 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [screen, setScreen] = useState('auth');
   const [studentName, setStudentName] = useState('Student');
+  const [studentId, setStudentId] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminToken, setAdminToken] = useState('');
   const [userToken, setUserToken] = useState('');
@@ -55,6 +56,7 @@ export default function App() {
       if (!isMounted) return;
       const name = result.user?.full_name || result.user?.email?.split('@')[0] || 'Student';
       setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
+      setStudentId(String(result.user?.id || ''));
       setUserToken(result.appToken || '');
       setIsAdmin(false);
       setAdminToken('');
@@ -87,6 +89,7 @@ export default function App() {
           || data.session.user.email?.split('@')[0]
           || 'Student';
         setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
+        setStudentId(String(data.session.user.id || ''));
         setScreen('home');
       }
       if (!outlookHandoffPending.current) setIsCheckingSession(false);
@@ -101,6 +104,7 @@ export default function App() {
       if (event === 'SIGNED_OUT' && isMounted) {
         setIsAdmin(false);
         setAdminToken('');
+        setStudentId('');
         setUserToken('');
         setScreen('auth');
         setMode('signin');
@@ -150,6 +154,7 @@ export default function App() {
 
         const name = data.user.user_metadata.full_name || verificationEmail.split('@')[0];
         setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
+        setStudentId(String(data.user.id || ''));
         setIsAdmin(false);
         setAdminToken('');
         setUserToken('');
@@ -201,6 +206,7 @@ export default function App() {
 
         const name = formData.get('name')?.trim() || email.split('@')[0];
         setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
+        setStudentId(String(resData.userId || ''));
         setIsAdmin(false);
         setAdminToken('');
         setScreen('home');
@@ -239,6 +245,7 @@ export default function App() {
 
         const name = resData.user?.full_name || email.split('@')[0];
         setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
+        setStudentId(String(resData.user?.id || ''));
         setIsAdmin(resData.role === 'admin');
         setAdminToken(resData.role === 'admin' ? resData.adminToken : '');
         setUserToken(resData.appToken || '');
@@ -288,6 +295,7 @@ export default function App() {
     return (
       <Dashboard
         studentName={studentName}
+        studentId={studentId}
         isAdmin={isAdmin}
         adminToken={adminToken}
         userToken={userToken}
@@ -305,6 +313,7 @@ export default function App() {
           setIsPreviewSession(false);
           setIsAdmin(false);
           setAdminToken('');
+          setStudentId('');
           setUserToken('');
           setDashboardMessage('');
           setScreen('auth');
@@ -710,6 +719,94 @@ const getLocalDateString = () => {
     .slice(0, 10);
 };
 
+const getScheduleDays = (schedule) => {
+  const value = String(schedule || '').toLowerCase();
+  const dayPatterns = [
+    [0, /\b(?:sun(?:day)?)\b/],
+    [1, /\b(?:mon(?:day)?)\b/],
+    [2, /\b(?:tue(?:sday)?|tues)\b/],
+    [3, /\b(?:wed(?:nesday)?)\b/],
+    [4, /\b(?:thu(?:rsday)?|thurs)\b/],
+    [5, /\b(?:fri(?:day)?)\b/],
+    [6, /\b(?:sat(?:urday)?)\b/],
+  ];
+  return dayPatterns.filter(([, pattern]) => pattern.test(value)).map(([day]) => day);
+};
+
+const getScheduleStartMinutes = (schedule) => {
+  const value = String(schedule || '');
+  const range = value.match(/(\d{1,2})(?::([0-5]\d))?\s*([ap]\.?m\.?)?\s*(?:-|–|—|\bto\b)\s*(\d{1,2})(?::([0-5]\d))?\s*([ap]\.?m\.?)?/i);
+  const singleTime = range
+    ? null
+    : Array.from(value.matchAll(/(\d{1,2})(?::([0-5]\d))?\s*([ap]\.?m\.?)?/gi))
+      .find((match) => match[0].includes(':') || match[3]);
+  const match = range || singleTime;
+  if (!match) return null;
+
+  const hour = Number(match[1]);
+  const minute = Number(match[2] || 0);
+  const period = match[3]?.replace(/\./g, '').toLowerCase();
+  if (minute > 59 || hour > 23) return null;
+
+  let adjustedHour = hour;
+  if (period) {
+    if (hour < 1 || hour > 12) return null;
+    adjustedHour = hour % 12 + (period === 'pm' ? 12 : 0);
+  } else if (range && match[6]) {
+    const endHour = Number(match[4]);
+    const endPeriod = match[6].replace(/\./g, '').toLowerCase();
+    if (endPeriod === 'pm') {
+      adjustedHour = hour === 12 || (endHour !== 12 && endHour > hour) ? hour % 12 + 12 : hour;
+    } else {
+      adjustedHour = hour === 12 ? 0 : hour;
+    }
+  }
+  return adjustedHour * 60 + minute;
+};
+
+const getMinutesUntilCourseStart = (course, now) => {
+  if (!getScheduleDays(course.schedule).includes(now.getDay())) return null;
+  const startMinutes = getScheduleStartMinutes(course.schedule);
+  if (startMinutes === null) return null;
+  const currentMilliseconds = ((now.getHours() * 60 + now.getMinutes()) * 60 + now.getSeconds()) * 1000;
+  const millisecondsUntil = startMinutes * 60_000 - currentMilliseconds;
+  return millisecondsUntil >= 0 && millisecondsUntil <= 15 * 60_000
+    ? Math.ceil(millisecondsUntil / 60_000)
+    : null;
+};
+
+const mapSemesterCourse = (course) => {
+  if (!course || typeof course !== 'object') return null;
+  const id = course.id ?? course.course_id;
+  const name = course.name || course.title || course.course_name;
+  const credits = Number(course.credits || course.credit_hours || 3);
+  if (id == null || typeof name !== 'string' || !name.trim() || !Number.isFinite(credits) || credits <= 0) {
+    return null;
+  }
+  return {
+    id: String(id),
+    name: name.trim(),
+    credits,
+    schedule: course.schedule || course.schedule_time || 'TBA',
+    location: course.location || course.room || 'Campus',
+    instructor: course.instructor || course.doctor_name || '',
+  };
+};
+
+const readCourseApiResponse = async (response) => {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    const message = response.status === 404
+      ? 'The course API route is missing. Restart the backend, then try again.'
+      : `The course API returned an unexpected response (${response.status}). Restart the backend and try again.`;
+    throw new Error(message);
+  }
+
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `Course request failed (${response.status}).`);
+  return result;
+};
+
 const formatFoundDate = (value) => {
   if (!value || value === 'Recently') return value || 'Recently';
 
@@ -770,6 +867,7 @@ const mapLostFoundRecord = (record) => {
   const contacts = (record.contact_info || '').split('|').map((contact) => contact.trim());
   return {
     ...record,
+    type: String(record.type || '').toLowerCase() === 'lost' ? 'lost' : 'found',
     title: record.title || '',
     category: record.category || 'Personal items',
     location: record.location || 'Campus',
@@ -995,61 +1093,173 @@ function AdminReportPhoto({ reportId, adminToken }) {
     />
   );
 }
-function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, authMessage, isPreviewSession }) {
+function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onSignOut, authMessage, isPreviewSession }) {
   const [activeSection, setActiveSection] = useState('overview');
     // Campus Issue Reporting - My Reports
   const [campusReports, setCampusReports] = useState([]);
   const [reportsLoading, setReportsLoading] = useState(false);
   const [reportsError, setReportsError] = useState('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [semesterCourses, setSemesterCourses] = useState(() => {
-    try {
-      const savedCourses = window.localStorage.getItem('unimate.semesterCourses.v1');
-      const parsedCourses = savedCourses ? JSON.parse(savedCourses) : [];
-      return Array.isArray(parsedCourses)
-        ? parsedCourses.filter((course) => (
-          course
-          && typeof course.id === 'string'
-          && typeof course.name === 'string'
-          && Number.isFinite(course.credits)
-          && typeof course.schedule === 'string'
-          && typeof course.location === 'string'
-          && typeof course.instructor === 'string'
-        ))
-        : [];
-    } catch (error) {
-      console.error('Could not load saved semester courses.', error);
-      return [];
-    }
-  });
-
-  const fetchCoursesFromBackend = () => {
-    fetch('http://localhost:5000/api/courses')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          const mapped = data.map((c) => ({
-            id: String(c.id || c.course_id),
-            name: c.name || c.title || c.course_name,
-            credits: Number(c.credits || c.credit_hours || 3),
-            schedule: c.schedule || 'TBA',
-            location: c.location || 'Campus',
-            instructor: c.instructor || c.doctor_name || '',
-          }));
-          setSemesterCourses(mapped);
-          persistSemesterCourses(mapped);
-        }
-      })
-      .catch((err) => console.log('Using local courses (Backend not running or courses table empty).', err));
-  };
-
-  useEffect(() => {
-    fetchCoursesFromBackend();
-  }, []);
-
+  const [semesterCourses, setSemesterCourses] = useState([]);
   const [showCourseForm, setShowCourseForm] = useState(false);
   const [editingCourseId, setEditingCourseId] = useState(null);
   const [courseMessage, setCourseMessage] = useState('');
+  const courseStorageKey = `unimate.semesterCourses.v2.${studentId || 'preview'}`;
+
+  const persistSemesterCourses = (courses) => {
+    try {
+      window.localStorage.setItem(courseStorageKey, JSON.stringify(courses));
+      return true;
+    } catch (error) {
+      console.error('Could not save semester courses.', error);
+      setCourseMessage('Your courses could not be saved on this device. Check browser storage settings.');
+      return false;
+    }
+  };
+
+  const saveCourseToBackend = async (course, isUpdate = false) => {
+    const endpoint = isUpdate ? `/api/courses/${encodeURIComponent(course.id)}` : '/api/courses';
+    const response = await fetch(`http://localhost:5000${endpoint}`, {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(course),
+    });
+    const result = await readCourseApiResponse(response);
+    return mapSemesterCourse({ ...course, ...result, id: result.id || course.id });
+  };
+
+  useEffect(() => {
+    let isActive = true;
+    const loadCourses = async () => {
+      let localCourses = [];
+      try {
+        const savedCourses = window.localStorage.getItem(courseStorageKey);
+        if (savedCourses !== null) {
+          const parsedCourses = JSON.parse(savedCourses);
+          if (Array.isArray(parsedCourses)) {
+            localCourses = parsedCourses.map(mapSemesterCourse).filter(Boolean);
+          }
+        } else if (studentId) {
+          const legacyCourses = JSON.parse(
+            window.localStorage.getItem('unimate.semesterCourses.v1') || '[]',
+          );
+          if (Array.isArray(legacyCourses)) {
+            localCourses = legacyCourses
+              .map(mapSemesterCourse)
+              .filter((course) => course && course.id.startsWith('course-'));
+          }
+          window.localStorage.setItem(courseStorageKey, JSON.stringify(localCourses));
+        }
+      } catch (error) {
+        console.error('Could not load this student’s saved semester courses.', error);
+        setCourseMessage('Could not load saved courses from this device.');
+      }
+
+      if (!isActive) return;
+      setSemesterCourses(localCourses);
+      if (!userToken || !studentId) return;
+
+      try {
+        const response = await fetch('http://localhost:5000/api/courses', {
+          headers: { Authorization: `Bearer ${userToken}` },
+        });
+        const data = await readCourseApiResponse(response);
+        if (!Array.isArray(data)) throw new Error('The saved courses API returned an invalid response.');
+
+        const savedServerCourses = data.map(mapSemesterCourse).filter(Boolean);
+        const existingNames = new Set(
+          savedServerCourses.map((course) => course.name.trim().toLowerCase()),
+        );
+        const localOnlyCourses = localCourses.filter((course) => {
+          const name = course.name.trim().toLowerCase();
+          if (existingNames.has(name)) return false;
+          existingNames.add(name);
+          return true;
+        });
+        const syncedCourses = [];
+        const unsyncedCourses = [];
+
+        for (const course of localOnlyCourses) {
+          try {
+            syncedCourses.push(await saveCourseToBackend(course));
+          } catch (error) {
+            console.error(`Could not sync the saved course "${course.name}".`, error);
+            unsyncedCourses.push(course);
+          }
+        }
+
+        if (!isActive) return;
+        const mergedCourses = [
+          ...savedServerCourses,
+          ...syncedCourses.filter(Boolean),
+          ...unsyncedCourses,
+        ];
+        setSemesterCourses(mergedCourses);
+        persistSemesterCourses(mergedCourses);
+        if (unsyncedCourses.length) {
+          setCourseMessage('Some courses are still saved only on this device because they could not sync.');
+        }
+      } catch (error) {
+        console.error('Could not load the signed-in student’s courses.', error);
+        if (isActive) {
+          setCourseMessage(error.message || 'Could not load your saved courses from the server.');
+        }
+      }
+    };
+
+    loadCourses();
+    return () => { isActive = false; };
+  }, [courseStorageKey, studentId, userToken]);
+
+  const [isImportingSchedule, setIsImportingSchedule] = useState(false);
+  const schedulePhotoInputRef = useRef(null);
+  const [showTodaySchedule, setShowTodaySchedule] = useState(false);
+  const [currentTime, setCurrentTime] = useState(() => new Date());
+  const [lectureRemindersEnabled, setLectureRemindersEnabled] = useState(
+    () => typeof window !== 'undefined'
+      && 'Notification' in window
+      && window.Notification.permission === 'granted',
+  );
+  const [reminderMessage, setReminderMessage] = useState('');
+  const notifiedLectureKeysRef = useRef(new Set());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentTime(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!lectureRemindersEnabled) return undefined;
+
+    const checkUpcomingLectures = () => {
+      const now = new Date();
+      const today = getLocalDateString();
+      semesterCourses.forEach((course) => {
+        const minutesUntil = getMinutesUntilCourseStart(course, now);
+        const reminderKey = `${today}:${course.id}`;
+        if (minutesUntil === null || notifiedLectureKeysRef.current.has(reminderKey)) return;
+
+        try {
+          new window.Notification(`${course.name} starts soon`, {
+            body: `Your class starts in ${Math.max(1, Math.ceil(minutesUntil))} minutes · ${course.location}`,
+            tag: reminderKey,
+          });
+          notifiedLectureKeysRef.current.add(reminderKey);
+        } catch (error) {
+          console.error('Could not send a lecture reminder notification.', error);
+          setLectureRemindersEnabled(false);
+          setReminderMessage('Could not send browser notifications. Check your notification settings.');
+        }
+      });
+    };
+
+    checkUpcomingLectures();
+    const timer = window.setInterval(checkUpcomingLectures, 30_000);
+    return () => window.clearInterval(timer);
+  }, [lectureRemindersEnabled, semesterCourses]);
   const [gpaCourses, setGpaCourses] = useState([
     { id: 1, name: '', grade: '', creditHours: '' },
   ]);
@@ -1080,6 +1290,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
   const [facultyLoaded, setFacultyLoaded] = useState(false);
   const [showFoundForm, setShowFoundForm] = useState(false);
   const [editingFoundItem, setEditingFoundItem] = useState(null);
+  const [foundItemType, setFoundItemType] = useState('found');
 
   const [liveFaculty, setLiveFaculty] = useState(facultyDirectory);
 
@@ -1542,20 +1753,10 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
   const [postMessage, setPostMessage] = useState('');
   const [imagePreview, setImagePreview] = useState('');
 
-  const persistSemesterCourses = (courses) => {
-    try {
-      window.localStorage.setItem('unimate.semesterCourses.v1', JSON.stringify(courses));
-      return true;
-    } catch (error) {
-      console.error('Could not save semester courses.', error);
-      setCourseMessage('Your courses could not be saved on this device. Check browser storage settings.');
-      return false;
-    }
-  };
-
   const saveSemesterCourse = async (event) => {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const formData = new FormData(form);
     const course = {
       id: editingCourseId || `course-${Date.now()}`,
       name: String(formData.get('name')).trim(),
@@ -1574,25 +1775,33 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
       return;
     }
 
+    let savedCourse = course;
+    let savedLocallyOnly = false;
     try {
-      await fetch('http://localhost:5000/api/courses', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(course),
-      });
-    } catch {
-      // continues and stores locally
+      if (userToken) {
+        const isServerCourse = Boolean(editingCourseId && /^\d+$/.test(editingCourseId));
+        savedCourse = await saveCourseToBackend(course, isServerCourse);
+      }
+    } catch (error) {
+      console.error('Could not save the course to the server.', error);
+      if (!(error instanceof TypeError) || (editingCourseId && /^\d+$/.test(editingCourseId))) {
+        setCourseMessage(error.message || 'Could not save this course to the server.');
+        return;
+      }
+      savedLocallyOnly = true;
     }
 
     const updatedCourses = editingCourseId
-      ? semesterCourses.map((existingCourse) => (existingCourse.id === editingCourseId ? course : existingCourse))
-      : [...semesterCourses, course];
+      ? semesterCourses.map((existingCourse) => (existingCourse.id === editingCourseId ? savedCourse : existingCourse))
+      : [...semesterCourses, savedCourse];
     if (!persistSemesterCourses(updatedCourses)) return;
     setSemesterCourses(updatedCourses);
-    setCourseMessage(editingCourseId ? 'Course details updated.' : 'Course added to your semester.');
+    setCourseMessage(savedLocallyOnly
+      ? 'Saved on this device, but not synced to the server. It will sync when the connection is restored.'
+      : editingCourseId ? 'Course details updated.' : 'Course added to your semester.');
     setShowCourseForm(false);
     setEditingCourseId(null);
-    event.currentTarget.reset();
+    form.reset();
   };
 
   const editSemesterCourse = (course) => {
@@ -1601,11 +1810,129 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
     setCourseMessage('');
   };
 
-  const removeSemesterCourse = (course) => {
+  const removeSemesterCourse = async (course) => {
+    if (userToken && /^\d+$/.test(course.id)) {
+      try {
+        const response = await fetch(`http://localhost:5000/api/courses/${encodeURIComponent(course.id)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${userToken}` },
+        });
+        if (response.status !== 204) await readCourseApiResponse(response);
+      } catch (error) {
+        console.error('Could not remove the course from the server.', error);
+        if (error.message === 'Course not found.') {
+          const updatedCourses = semesterCourses.filter((item) => item.id !== course.id);
+          if (!persistSemesterCourses(updatedCourses)) return;
+          setSemesterCourses(updatedCourses);
+          setCourseMessage('Removed from this dashboard; the server no longer has this course for your account.');
+          return;
+        }
+        setCourseMessage(error.message || 'Could not remove this course from the server.');
+        return;
+      }
+    }
+
     const updatedCourses = semesterCourses.filter((item) => item.id !== course.id);
     if (!persistSemesterCourses(updatedCourses)) return;
     setSemesterCourses(updatedCourses);
     setCourseMessage(`${course.name} removed from your semester.`);
+  };
+
+  const importSchedulePhoto = async (event) => {
+    const photo = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!photo) return;
+
+    if (!userToken) {
+      setCourseMessage('Sign in with your student account to import a schedule photo.');
+      return;
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(photo.type)) {
+      setCourseMessage('Choose a JPG, PNG, or WebP schedule photo.');
+      return;
+    }
+    if (photo.size > 5 * 1024 * 1024) {
+      setCourseMessage('Schedule photos must be 5 MB or smaller.');
+      return;
+    }
+
+    setIsImportingSchedule(true);
+    setCourseMessage('Reading your schedule photo…');
+    try {
+      const formData = new FormData();
+      formData.append('photo', photo);
+      const response = await fetch('http://localhost:5000/api/courses/import-schedule', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: formData,
+      });
+      const result = await readCourseApiResponse(response);
+      if (!Array.isArray(result.courses)) throw new Error('The schedule reader returned an invalid response.');
+
+      const courseNames = new Set(semesterCourses.map((course) => course.name.trim().toLowerCase()));
+      const importedCourses = result.courses
+        .filter((course) => course && typeof course.name === 'string' && course.name.trim())
+        .slice(0, 40)
+        .filter((course) => {
+          const normalizedName = course.name.trim().toLowerCase();
+          if (courseNames.has(normalizedName)) return false;
+          courseNames.add(normalizedName);
+          return true;
+        })
+        .map((course, index) => ({
+          id: `course-import-${Date.now()}-${index}`,
+          name: course.name.trim().slice(0, 80),
+          credits: Number.isFinite(Number(course.credits)) && Number(course.credits) > 0
+            ? Number(course.credits)
+            : 3,
+          schedule: typeof course.schedule === 'string' && course.schedule.trim()
+            ? course.schedule.trim().slice(0, 100)
+            : 'Not listed',
+          location: typeof course.location === 'string' && course.location.trim()
+            ? course.location.trim().slice(0, 100)
+            : 'Not listed',
+          instructor: typeof course.instructor === 'string' ? course.instructor.trim().slice(0, 80) : '',
+        }));
+
+      if (!importedCourses.length) {
+        setCourseMessage('No new courses were found. Check the photo is clear and shows your course schedule.');
+        return;
+      }
+
+      const savedImportedCourses = [];
+      if (userToken) {
+        for (let index = 0; index < importedCourses.length; index += 1) {
+          try {
+            savedImportedCourses.push(await saveCourseToBackend(importedCourses[index]));
+          } catch (error) {
+            console.error('Could not sync an imported course to the server.', error);
+            const remainingCourses = importedCourses.slice(index);
+            const updatedCourses = [...semesterCourses, ...savedImportedCourses, ...remainingCourses];
+            if (!persistSemesterCourses(updatedCourses)) return;
+            setSemesterCourses(updatedCourses);
+            setCourseMessage(
+              `Added ${savedImportedCourses.length + remainingCourses.length} courses, but some are saved only on this device: ${error.message}`,
+            );
+            return;
+          }
+        }
+      } else {
+        savedImportedCourses.push(...importedCourses);
+      }
+
+      const updatedCourses = [...semesterCourses, ...savedImportedCourses];
+      if (!persistSemesterCourses(updatedCourses)) return;
+      setSemesterCourses(updatedCourses);
+      setShowCourseForm(false);
+      setCourseMessage(
+        `Added ${importedCourses.length} ${importedCourses.length === 1 ? 'course' : 'courses'} from your photo. Review details marked “Not listed” and edit them if needed.`,
+      );
+    } catch (error) {
+      console.error('Could not import courses from the schedule photo.', error);
+      setCourseMessage(error.message || 'Could not read the schedule photo. Please try again.');
+    } finally {
+      setIsImportingSchedule(false);
+    }
   };
 
   const handleImageChange = (event) => {
@@ -1705,6 +2032,30 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
   const newsCategories = [...new Set(newsArticles.map((article) => article.category))].sort((a, b) => a.localeCompare(b));
   const featuredNews = filteredNews[0];
   const latestNews = filteredNews.slice(1);
+  const todaysCourses = semesterCourses.filter(
+    (course) => getScheduleDays(course.schedule).includes(currentTime.getDay()),
+  );
+  const visibleScheduleCourses = showTodaySchedule ? todaysCourses : semesterCourses;
+
+  const enableLectureReminders = async () => {
+    if (!('Notification' in window)) {
+      setReminderMessage('This browser does not support desktop notifications.');
+      return;
+    }
+
+    try {
+      const permission = await window.Notification.requestPermission();
+      if (permission === 'granted') {
+        setLectureRemindersEnabled(true);
+        setReminderMessage('Lecture reminders are enabled while the dashboard is open.');
+      } else {
+        setReminderMessage('Allow notifications in your browser settings to receive lecture reminders.');
+      }
+    } catch (error) {
+      console.error('Could not enable lecture reminder notifications.', error);
+      setReminderMessage('Could not enable browser notifications. Check your browser settings.');
+    }
+  };
 
   const addFoundItem = async (event) => {
     event.preventDefault();
@@ -1721,6 +2072,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
     const contactCombined = [email, phone].filter(Boolean).join(' | ');
 
     const payload = {
+      type: foundItemType,
       title: formData.get('title')?.trim(),
       category: formData.get('category'),
       location: formData.get('location')?.trim(),
@@ -1745,10 +2097,15 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
 
       if (!editingFoundItem) {
         const data = await response.json();
-        setPostMessage('Item added successfully.');
-        if (data.id) {
-          fetchLostFoundFromBackend();
-        }
+        setPostMessage(`${payload.type === 'lost' ? 'Lost' : 'Found'} item posted successfully.`);
+        setFoundItems((currentItems) => [
+          mapLostFoundRecord({
+            ...payload,
+            id: data.id || Date.now(),
+            image_path: imagePreview,
+          }),
+          ...currentItems,
+        ]);
       } else {
         const updatedItem = mapLostFoundRecord(response);
         setFoundItems((current) => current.map((item) => (
@@ -1765,6 +2122,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
 
       const localItem = {
         id: Date.now(),
+        type: payload.type,
         title: payload.title,
         category: payload.category,
         location: payload.location,
@@ -1789,6 +2147,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
   const startFoundItemEdit = (item) => {
     if (!isAdmin) return;
     setEditingFoundItem(item);
+    setFoundItemType(item.type);
     setFoundDate(item.date === 'Recently' ? getLocalDateString() : item.date);
     setImagePreview(item.image || '');
     setShowFoundForm(true);
@@ -2107,7 +2466,16 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                 <span className="hero-eyebrow">YOUR SEMESTER, IN SYNC</span>
                 <h1>Welcome back, {studentName}<span className="hero-period">.</span></h1>
                 <p>Your study space is ready. Here’s what’s happening with your university life.</p>
-                <a className="hero-action" href="#schedule">View today’s schedule <span aria-hidden="true">→</span></a>
+                <button
+                  className="hero-action"
+                  type="button"
+                  onClick={() => {
+                    setShowTodaySchedule(true);
+                    document.getElementById('schedule')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                >
+                  View today’s courses <span aria-hidden="true">→</span>
+                </button>
               </div>
               <div className="hero-art" aria-hidden="true">
                 <span className="hero-sun" />
@@ -2133,25 +2501,74 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
             <div className="dashboard-lower-grid">
               <section className="dashboard-card schedule-card" id="schedule">
                 <div className="section-heading">
-                  <div><span className="section-kicker">YOUR SEMESTER</span><h2>Class schedule</h2></div>
-                  <button className="schedule-add-button" type="button" onClick={() => {
-                    setEditingCourseId(null);
-                    setShowCourseForm(true);
-                    setCourseMessage('');
-                  }}>＋ Add course</button>
+                  <div><span className="section-kicker">YOUR SEMESTER</span><h2>{showTodaySchedule ? 'Today’s classes' : 'Class schedule'}</h2></div>
+                  <div className="schedule-heading-actions">
+                    <button
+                      className="schedule-add-button"
+                      type="button"
+                      onClick={() => setShowTodaySchedule((showToday) => !showToday)}
+                    >
+                      {showTodaySchedule ? 'Show all courses' : 'Today only'}
+                    </button>
+                    <button
+                      className="schedule-add-button"
+                      type="button"
+                      onClick={enableLectureReminders}
+                      title="Reminders work while the dashboard is open."
+                    >
+                      {lectureRemindersEnabled ? 'Reminders on' : 'Enable reminders'}
+                    </button>
+                    <input
+                      ref={schedulePhotoInputRef}
+                      className="schedule-photo-input"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={importSchedulePhoto}
+                      aria-label="Upload a schedule photo"
+                    />
+                    <button
+                      className="schedule-add-button"
+                      type="button"
+                      disabled={!userToken || isImportingSchedule}
+                      onClick={() => schedulePhotoInputRef.current?.click()}
+                    >
+                      {isImportingSchedule ? 'Reading photo…' : 'Import schedule photo'}
+                    </button>
+                    <button className="schedule-add-button" type="button" onClick={() => {
+                      setEditingCourseId(null);
+                      setShowCourseForm(true);
+                      setCourseMessage('');
+                    }}>＋ Add course</button>
+                  </div>
                 </div>
+                <p className="schedule-import-note">The photo is sent to Google Gemini to read course details and is not stored. Avoid photos containing unrelated private information.</p>
+                <p className="schedule-reminder-note" role="status">
+                  {reminderMessage || 'Enable reminders to get a browser notification 15 minutes before class. Keep the dashboard open.'}
+                </p>
                 <div className="lecture-list">
-                  {semesterCourses.length ? semesterCourses.map((course, index) => (
-                    <article className="lecture-row" key={course.id}>
+                  {visibleScheduleCourses.length ? visibleScheduleCourses.map((course, index) => {
+                    const minutesUntil = getMinutesUntilCourseStart(course, currentTime);
+                    return (
+                    <article className={`lecture-row${minutesUntil !== null ? ' lecture-row-soon' : ''}`} key={course.id}>
                       <span className="lecture-time course-hours">{course.credits}<small>credits</small></span>
-                      <span className={`lecture-marker ${['blue-marker', 'gold-marker', 'green-marker'][index % 3]}`} />
+                      <span className={`lecture-marker ${minutesUntil !== null ? 'lecture-marker-soon' : ['blue-marker', 'gold-marker', 'green-marker'][index % 3]}`} />
                       <div>
                         <strong>{course.name}</strong>
                         <span>{course.schedule} · {course.location}</span>
+                        {minutesUntil !== null && (
+                          <span className="lecture-start-alert">
+                            {minutesUntil === 0 ? 'Class is starting now' : `Starts in ${minutesUntil} min`}
+                          </span>
+                        )}
                       </div>
                     </article>
-                  )) : (
-                    <p className="course-empty-message">Add your courses to see your class times and locations here.</p>
+                  );
+                  }) : (
+                    <p className="course-empty-message">
+                      {showTodaySchedule
+                        ? 'No classes are listed for today. Add weekday names to your course schedules to see them here.'
+                        : 'Add your courses to see your class times and locations here.'}
+                    </p>
                   )}
                 </div>
               </section>
@@ -2183,15 +2600,15 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                     </label>
                     <label>
                       <span>Credit hours</span>
-                      <input name="credits" type="number" min="0.5" max="30" step="0.5" required placeholder="3" defaultValue={semesterCourses.find((course) => course.id === editingCourseId)?.credits || ''} />
+                      <input name="credits" type="number" min="1" max="30" step="1" required placeholder="3" defaultValue={semesterCourses.find((course) => course.id === editingCourseId)?.credits || ''} />
                     </label>
                     <label>
                       <span>Class days and hours</span>
-                      <input name="schedule" required maxLength={100} placeholder="e.g. Mon & Wed, 10:00–11:30 AM" defaultValue={semesterCourses.find((course) => course.id === editingCourseId)?.schedule || ''} />
+                      <input name="schedule" required maxLength={50} placeholder="e.g. Mon & Wed, 10:00–11:30 AM" defaultValue={semesterCourses.find((course) => course.id === editingCourseId)?.schedule || ''} />
                     </label>
                     <label>
                       <span>Where is the class?</span>
-                      <input name="location" required maxLength={100} placeholder="e.g. Building B, Room 204" defaultValue={semesterCourses.find((course) => course.id === editingCourseId)?.location || ''} />
+                      <input name="location" required maxLength={50} placeholder="e.g. Building B, Room 204" defaultValue={semesterCourses.find((course) => course.id === editingCourseId)?.location || ''} />
                     </label>
                     <label>
                       <span>Instructor <small>(optional)</small></span>
@@ -2241,7 +2658,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
               <div>
                 <span className="section-kicker">LOOKING FOR SOMETHING?</span>
                 <h1>Lost &amp; Found</h1>
-                <p>Search items found around campus, or help someone by posting an item you found.</p>
+                <p>Search for missing belongings or help reunite a found item with its owner.</p>
               </div>
               <span className="lost-found-hero-icon" aria-hidden="true">⌕</span>
             </section>
@@ -2271,16 +2688,27 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                 className="post-item-button"
                 type="button"
                 onClick={() => {
-                  if (showFoundForm) {
-                    closeFoundItemForm();
-                  } else {
-                    setFoundDate(getLocalDateString());
-                    setShowFoundForm(true);
-                  }
+                  setFoundItemType('lost');
+                  setEditingFoundItem(null);
+                  setFoundDate(getLocalDateString());
+                  setShowFoundForm(true);
                   setPostMessage('');
                 }}
               >
-                <span aria-hidden="true">＋</span> Post a found item
+                <span aria-hidden="true">＋</span> I lost something
+              </button>
+              <button
+                className="post-item-button"
+                type="button"
+                onClick={() => {
+                  setFoundItemType('found');
+                  setEditingFoundItem(null);
+                  setFoundDate(getLocalDateString());
+                  setShowFoundForm(true);
+                  setPostMessage('');
+                }}
+              >
+                <span aria-hidden="true">＋</span> I found something
               </button>
             </section>
 
@@ -2291,11 +2719,20 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                 <div className="section-heading">
                   <div>
                     <span className="section-kicker">HELP REUNITE IT WITH ITS OWNER</span>
-                    <h2 id="found-form-title">{editingFoundItem ? 'Edit found item' : 'Post a found item'}</h2>
+                    <h2 id="found-form-title">
+                      {editingFoundItem ? 'Edit' : 'Post'} {foundItemType === 'lost' ? 'lost' : 'found'} item
+                    </h2>
                   </div>
                   <button className="close-form-button" type="button" onClick={closeFoundItemForm} aria-label="Close form">×</button>
                 </div>
                 <form className="found-item-form" onSubmit={addFoundItem}>
+                  <label>
+                    <span>Did you lose or find it?</span>
+                    <select name="type" value={foundItemType} onChange={(event) => setFoundItemType(event.target.value)} required>
+                      <option value="lost">I lost this item</option>
+                      <option value="found">I found this item</option>
+                    </select>
+                  </label>
                   <label>
                     <span>Item name</span>
                     <input name="title" placeholder="e.g. Blue water bottle" required maxLength={80} defaultValue={editingFoundItem?.title || ''} />
@@ -2310,11 +2747,11 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                     </select>
                   </label>
                   <label>
-                    <span>Where did you find it?</span>
+                    <span>Where was it lost or found?</span>
                     <input name="location" placeholder="Building or campus location" required maxLength={100} defaultValue={editingFoundItem?.location || ''} />
                   </label>
                   <label>
-                    <span>Date found</span>
+                    <span>Date lost or found</span>
                     <div className="found-date-control">
                       <input
                         ref={foundDateInputRef}
@@ -2327,7 +2764,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                       <button
                         className="found-date-picker-button"
                         type="button"
-                        aria-label="Choose found date"
+                        aria-label="Choose lost or found date"
                         onClick={() => {
                           const dateInput = foundDateInputRef.current;
                           if (!dateInput) return;
@@ -2400,7 +2837,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
               <div className="section-heading">
                 <div>
                   <span className="section-kicker">RECENTLY REPORTED</span>
-                  <h2 id="found-listings-title">Found on campus <span className="listing-count">{filteredItems.length}</span></h2>
+                  <h2 id="found-listings-title">Lost &amp; found on campus <span className="listing-count">{filteredItems.length}</span></h2>
                 </div>
               </div>
               {filteredItems.length ? (
@@ -2413,7 +2850,9 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                         <div className="found-item-photo-placeholder" aria-hidden="true">⌕</div>
                       )}
                       <div className="found-item-card-top">
-                        <span className="found-category">{item.category}</span>
+                        <span className={`found-category ${item.type === 'lost' ? 'lost-item-label' : 'found-item-label'}`}>
+                          {item.type === 'lost' ? 'Lost' : 'Found'} · {item.category}
+                        </span>
                       </div>
                       {isAdmin && (
                         <div className="admin-card-actions">
@@ -2424,7 +2863,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                       <h3>{item.title}</h3>
                       <p className="found-description-text">{item.description}</p>
                       <div className="found-item-meta">
-                        <span><strong>Found at</strong>{item.location}</span>
+                        <span><strong>{item.type === 'lost' ? 'Lost at' : 'Found at'}</strong>{item.location}</span>
                         <span><strong>Date</strong>{formatFoundDate(item.date)}</span>
                       </div>
                       <div className="finder-contacts">
@@ -2434,7 +2873,7 @@ function Dashboard({ studentName, isAdmin, adminToken, userToken, onSignOut, aut
                           </a>
                         )}
                         {item.email && (
-                          <a className="contact-finder" href={`mailto:${encodeURIComponent(item.email)}?subject=${encodeURIComponent(`Lost item: ${item.title}`)}`}>
+                          <a className="contact-finder" href={`mailto:${encodeURIComponent(item.email)}?subject=${encodeURIComponent(`Lost & Found: ${item.title}`)}`}>
                             <span aria-hidden="true">✉</span> {item.email}
                           </a>
                         )}

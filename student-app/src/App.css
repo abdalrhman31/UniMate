@@ -848,6 +848,9 @@
   font-size: 11px;
   font-weight: 600;
   text-decoration: none;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
   transition: background-color 150ms ease;
 }
 
@@ -1179,6 +1182,25 @@
 
 .green-marker {
   background: #58a184;
+}
+
+.lecture-row-soon {
+  border-top-color: #f0caca;
+  background: #fff7f7;
+}
+
+.lecture-row-soon .lecture-time,
+.lecture-row-soon strong {
+  color: #b4232f;
+}
+
+.lecture-marker-soon {
+  background: #d9303e;
+}
+
+.lecture-row > div > .lecture-start-alert {
+  color: #b4232f;
+  font-weight: 700;
 }
 
 .lecture-row > div {
@@ -1632,6 +1654,16 @@
   color: #667e90;
   background: #f1f4f6;
   font-size: 9px;
+}
+
+.lost-item-label {
+  color: #9a4c38;
+  background: #fff0eb;
+}
+
+.found-item-label {
+  color: #2b6b4e;
+  background: #eff8f2;
 }
 
 .found-item-card h3 {
@@ -3110,10 +3142,40 @@
   font-weight: 700;
 }
 
+.schedule-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.schedule-photo-input {
+  display: none;
+}
+
+.schedule-add-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .schedule-add-button:hover,
 .course-card-actions button:hover,
 .course-cancel-button:hover {
   background: #f0f5fa;
+}
+
+.schedule-import-note {
+  margin: 10px 0;
+  color: #718093;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.schedule-reminder-note {
+  margin: 0 0 10px;
+  color: #718093;
+  font-size: 9px;
+  line-height: 1.5;
 }
 
 .course-hours {
