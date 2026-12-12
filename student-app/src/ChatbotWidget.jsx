@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 
-export default function ChatbotWidget({ contextData }) {
+export default function ChatbotWidget({ contextData, userToken }) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([
     {
@@ -35,16 +35,149 @@ export default function ChatbotWidget({ contextData }) {
     setIsLoading(true);
 
     try {
+
+let marketplaceItems = null;
+
+if (userToken) {
+  try {
+    const marketplaceResponse = await fetch(
+      'http://localhost:5000/api/marketplace',
+      {
+        headers: {
+          Authorization: `Bearer ${userToken}`
+        }
+      }
+    );
+
+    if (marketplaceResponse.ok) {
+      const marketplaceData = await marketplaceResponse.json();
+
+      marketplaceItems = (marketplaceData.listings || [])
+        .filter(item => item.status === 'Available')
+        .slice(0, 50)
+        .map(item => ({
+          title: item.title,
+          description: item.description,
+          category: item.category,
+          listing_type: item.listing_type,
+          price: item.price,
+          item_condition: item.item_condition,
+          status: item.status
+        }));
+    }
+  } catch (error) {
+    console.error('Could not load marketplace items:', error);
+  }
+}
+const siteFeatures = Array.from(
+  document.querySelectorAll('button.nav-link')
+).map(button => {
+  const copy = button.cloneNode(true);
+
+  copy.querySelectorAll('[aria-hidden="true"]').forEach(
+    element => element.remove()
+  );
+
+  return {
+    name: copy.textContent.replace(/\s+/g, ' ').trim(),
+    description: button.getAttribute('data-chatbot-description') || ''
+  };
+}).filter(feature => feature.name);
+
+const asksForAllFeatures =
+  /\b(features?|sections?)\b/i.test(query) &&
+  /\b(all|available|list|show|every|what|which)\b/i.test(query);
+
+if (asksForAllFeatures) {
+  const featureNames = [
+    ...new Set(siteFeatures.map(feature => feature.name))
+  ];
+
+  const reply = featureNames.length
+    ? `Here are all the UniMate features:\n\n${
+        featureNames.map((name, index) =>
+          `${index + 1}. ${name}`
+        ).join('\n')
+      }`
+    : 'No features were found in the menu.';
+
+  setMessages(prev => [
+    ...prev,
+    { sender: 'bot', text: reply }
+  ]);
+
+  return;
+}
+const getWords = (text) =>
+  String(text || '').toLowerCase().match(/[a-z]{4,}/g) || [];
+
+const questionWords = getWords(query);
+
+const matchingFeature = siteFeatures
+  .filter(feature => feature.description)
+  .map(feature => {
+    const nameWords = getWords(feature.name);
+    const infoWords = new Set(
+      getWords(feature.name + ' ' + feature.description)
+    );
+
+    const nameMatch = questionWords.some(word =>
+      nameWords.includes(word)
+    );
+
+    const score = questionWords.filter(word =>
+      infoWords.has(word)
+    ).length;
+
+    return { feature, nameMatch, score };
+  })
+  .filter(result => result.nameMatch && result.score >= 2)
+  .sort((a, b) => b.score - a.score)[0];
+
+const isHelpQuestion =
+  /\b(how|where|report|submit|use)\b/i.test(query);
+
+if (isHelpQuestion && matchingFeature) {
+  const feature = matchingFeature.feature;
+
+  const reply =
+    `You can use "${feature.name}" in UniMate.\n\n` +
+    feature.description;
+
+  setMessages(prev => [
+    ...prev,
+    { sender: 'bot', text: reply }
+  ]);
+
+  return;
+}
+
       // إرسال السؤال والسياق إلى السيرفر
       const response = await fetch('http://localhost:5000/api/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          message: query,
-          contextData: contextData || {}
-        }),
+
+body: JSON.stringify({
+  message: query,
+
+contextData: {
+  ...(contextData || {}),
+  marketplace: marketplaceItems,
+  siteFeatures: siteFeatures
+},
+
+  history: messages
+  .slice(1)
+    .filter(m => m.sender === 'user' || m.sender === 'bot')
+    .slice(-8)
+    .map(m => ({
+      role: m.sender === 'user' ? 'user' : 'model',
+      text: m.text
+    }))
+}),
+
       });
 
       if (!response.ok) {
@@ -54,7 +187,7 @@ export default function ChatbotWidget({ contextData }) {
       const data = await response.json();
       const botReply = data.reply || data.response || data.message || "I didn't receive a response from the server.";
 
-      setMessages((prev) => [...prev, { sender: 'bot', text: botReply }]);
+      setMessages((prev) => [...prev, { sender: 'bot', text: String(botReply).replace(/\*\*/g, '') }]);
     } catch (error) {
       console.error('Chat error:', error);
       setMessages((prev) => [
@@ -68,7 +201,7 @@ export default function ChatbotWidget({ contextData }) {
       setIsLoading(false);
     }
   };
-
+  const isArabicText = (text) => /[\u0600-\u06FF]/.test(text);
   return (
     <>
       {/* الدائرة العائمة الصغيرة في الزاوية */}
@@ -141,16 +274,20 @@ export default function ChatbotWidget({ contextData }) {
             {messages.map((m, idx) => (
               <div
                 key={idx}
+                dir={isArabicText(m.text) ? 'rtl' : 'ltr'}
                 style={{
                   alignSelf: m.sender === 'user' ? 'flex-end' : 'flex-start',
                   backgroundColor: m.sender === 'user' ? '#003366' : '#f1f5f9',
                   color: m.sender === 'user' ? '#fff' : '#1e293b',
-                  padding: '8px 12px',
-                  borderRadius: '10px',
-                  maxWidth: '85%',
-                  fontSize: '0.88rem',
-                  lineHeight: '1.4',
-                  whiteSpace: 'pre-line'
+                  padding: '10px 14px',
+                  borderRadius: '12px',
+                  maxWidth: '88%',
+                  fontSize: '0.95rem',
+                  lineHeight: '1.8',
+                  whiteSpace: 'pre-wrap',
+                  textAlign: isArabicText(m.text) ? 'right' : 'left',
+                  overflowWrap: 'break-word',
+                  unicodeBidi: 'plaintext',
                 }}
               >
                 {m.text}

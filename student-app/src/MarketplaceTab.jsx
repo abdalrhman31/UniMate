@@ -439,7 +439,10 @@ if (photo instanceof File && photo.size > 0) {
       selectedCategory === 'All' ||
       item.category === selectedCategory;
 
-    return matchesSearch && matchesCategory;
+    const matchesStatus =
+  showMyListings || item.status === 'Available';
+
+return matchesSearch && matchesCategory && matchesStatus;
   }) && (
     <div
       style={{
@@ -509,7 +512,10 @@ if (photo instanceof File && photo.size > 0) {
           selectedCategory === 'All' ||
           item.category === selectedCategory;
 
-        return matchesSearch && matchesCategory;
+        const matchesStatus =
+  showMyListings || item.status === 'Available';
+
+return matchesSearch && matchesCategory && matchesStatus;
       }).length} Items Found
     </span>
   </div>
