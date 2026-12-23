@@ -219,6 +219,195 @@
   background: #0b2238;
 }
 
+.account-type-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  border: 0;
+  margin: 0 0 18px;
+  padding: 0;
+}
+
+.pending-admin-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f4f7fb;
+}
+
+.pending-admin-card {
+  width: min(560px, 100%);
+  padding: 36px;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.12);
+}
+
+.pending-admin-card h1 {
+  margin: 8px 0 12px;
+}
+
+.pending-admin-card p {
+  margin-bottom: 24px;
+  line-height: 1.6;
+  color: #475569;
+}
+
+.student-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+
+.student-stat-grid div {
+  display: grid;
+  gap: 4px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #f1f5f9;
+}
+
+.student-stat-grid strong { font-size: 1.5rem; }
+
+.student-management-tools {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.student-management-tools input,
+.student-management-tools select,
+.confirmation-dialog input,
+.confirmation-dialog textarea {
+  padding: 9px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+
+.student-management-table { display: grid; gap: 10px; }
+
+.student-management-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.student-management-row > div { display: grid; gap: 3px; }
+.student-status.active { color: #15803d; }
+.student-status.suspended { color: #b91c1c; }
+.student-actions { display: flex; gap: 8px; }
+.student-actions button,
+.confirmation-actions button {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.student-details-panel { margin-top: 16px; }
+
+.confirmation-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 23, 42, 0.55);
+  padding: 20px;
+}
+
+.confirmation-dialog {
+  width: min(520px, 100%);
+  display: grid;
+  gap: 12px;
+  padding: 24px;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.confirmation-dialog label { display: grid; gap: 6px; }
+.confirmation-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.account-type-options legend {
+  grid-column: 1 / -1;
+  margin-bottom: 8px;
+  color: #334155;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.account-type-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #dbe3ee;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.notification-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+.admin-requests-table {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.admin-request-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.admin-request-row > div:first-child {
+  display: grid;
+  gap: 3px;
+}
+
+.approval-status {
+  text-transform: capitalize;
+  font-weight: 700;
+}
+
+.approval-status.pending { color: #b45309; }
+.approval-status.approved { color: #15803d; }
+.approval-status.rejected,
+.approval-status.revoked { color: #b91c1c; }
+
+.admin-request-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-request-actions button {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
 .mode-tab {
   min-height: 41px;
   padding: 8px 12px;
@@ -5024,3 +5213,378 @@
     padding: 16px;
   }
 }
+
+/* UniMate mobile-first visual system */
+:root {
+  color: #102e4d;
+  background: #f6f8fb;
+  font-family: Inter, "DM Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: #f6f8fb;
+}
+
+.dashboard-page {
+  --dashboard-navy: #102e4d;
+  --dashboard-blue: #1f6bad;
+  --dashboard-gold: #f4ae00;
+  background: #f6f8fb;
+  font-family: Inter, "DM Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+.dashboard-main,
+.dashboard-content {
+  min-width: 0;
+}
+
+.dashboard-card,
+.overview-card,
+.schedule-card,
+.directory-card,
+.post-card,
+.marketplace-item-card,
+.campus-reports-panel {
+  border: 1px solid rgba(16, 46, 77, 0.07);
+  border-radius: 18px;
+  box-shadow: 0 8px 24px rgba(16, 46, 77, 0.06);
+}
+
+.dashboard-sidebar {
+  background: #102e4d;
+}
+
+.nav-link.selected,
+.nav-link:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.mobile-bottom-nav {
+  display: none;
+}
+
+.quick-access-panel {
+  margin-top: 18px;
+  padding: 18px;
+}
+
+.quick-access-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.quick-access-grid button {
+  min-height: 82px;
+  display: grid;
+  place-items: center;
+  gap: 7px;
+  border: 1px solid rgba(16, 46, 77, 0.08);
+  border-radius: 14px;
+  background: #fff;
+  color: #102e4d;
+  font: inherit;
+  cursor: pointer;
+}
+
+.quick-access-grid svg {
+  width: 22px;
+  height: 22px;
+  color: #1f6bad;
+}
+
+.building-directory-photo,
+.building-detail-photo {
+  display: block;
+  width: 100%;
+  height: 190px;
+  object-fit: cover;
+  border-radius: 14px 14px 0 0;
+}
+
+.building-details-button,
+.building-map-button,
+.schedule-room-link {
+  min-height: 48px;
+  border: 0;
+  border-radius: 10px;
+  background: #1f6bad;
+  color: #fff;
+  padding: 10px 14px;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.schedule-room-link {
+  min-height: auto;
+  margin-left: 4px;
+  padding: 3px 8px;
+  background: #eef5fb;
+  color: #1f6bad;
+}
+
+.building-detail-page {
+  margin-top: 18px;
+  padding: 18px;
+  border: 1px solid rgba(16,46,77,.09);
+  border-radius: 18px;
+  background: #fff;
+}
+
+.building-detail-photo {
+  height: min(360px, 48vw);
+  margin-bottom: 16px;
+  border-radius: 14px;
+}
+
+.building-detail-back {
+  min-height: 48px;
+  margin-bottom: 12px;
+  border: 0;
+  background: transparent;
+  color: #1f6bad;
+  font: inherit;
+  cursor: pointer;
+}
+
+.building-detail-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.building-detail-facts div {
+  padding: 12px;
+  border-radius: 12px;
+  background: #f6f8fb;
+}
+
+.building-detail-facts dt {
+  color: #658096;
+  font-size: 12px;
+}
+
+.building-detail-facts dd {
+  margin: 4px 0 0;
+}
+
+.building-faculty-list {
+  display: grid;
+  gap: 8px;
+}
+
+.building-faculty-list article {
+  display: grid;
+  gap: 3px;
+  padding: 12px;
+  border: 1px solid #e3eaf1;
+  border-radius: 12px;
+}
+
+.campus-directory-map {
+  width: 100%;
+  height: 360px;
+  margin: 16px 0;
+  border-radius: 18px;
+  overflow: hidden;
+}
+
+.campus-map-empty {
+  margin: 16px 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: #eef5fb;
+  color: #658096;
+}
+
+@media (max-width: 760px) {
+  .building-detail-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .building-detail-photo {
+    height: 220px;
+  }
+
+  .campus-directory-map {
+    height: 300px;
+  }
+}
+
+@media (max-width: 760px) {
+  .quick-access-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.auth-page {
+  font-family: Inter, "DM Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+@media (max-width: 760px) {
+  .dashboard-page {
+    display: block;
+    padding-bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+
+  .dashboard-sidebar {
+    display: none !important;
+  }
+
+  .dashboard-main {
+    width: 100%;
+    min-height: 100vh;
+  }
+
+  .dashboard-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: rgba(246, 248, 251, 0.96);
+  }
+
+  .dashboard-content {
+    padding: 16px 14px 24px;
+  }
+
+  .dashboard-hero {
+    min-height: 190px;
+    border-radius: 20px;
+  }
+
+  .hero-copy h1 {
+    font-size: clamp(24px, 8vw, 34px);
+  }
+
+  .overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-lower-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mobile-bottom-nav {
+    position: fixed;
+    z-index: 900;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    min-height: 68px;
+    padding: 7px 4px calc(7px + env(safe-area-inset-bottom));
+    border-top: 1px solid rgba(16, 46, 77, 0.10);
+    background: rgba(255, 255, 255, 0.98);
+    box-shadow: 0 -8px 28px rgba(16, 46, 77, 0.10);
+  }
+
+  .mobile-bottom-nav button {
+    min-width: 0;
+    min-height: 48px;
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    color: #658096;
+    font: inherit;
+    font-size: 10px;
+  }
+
+  .mobile-bottom-nav svg {
+    width: 21px;
+    height: 21px;
+  }
+
+  .mobile-bottom-nav button.active {
+    color: #1f6bad;
+  }
+
+  .submit-button,
+  .post-item-button,
+  .schedule-add-button,
+  .hero-action {
+    min-height: 48px;
+  }
+
+  .auth-page {
+    display: block;
+    background: #f6f8fb;
+  }
+
+  .welcome-panel {
+    display: none;
+  }
+
+  .form-panel {
+    min-height: 100dvh;
+    padding: 28px 18px calc(24px + env(safe-area-inset-bottom));
+  }
+
+  .auth-card {
+    width: 100%;
+    max-width: 480px;
+  }
+
+  .account-type-options {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 360px) {
+  .overview-grid,
+  .account-type-options {
+    grid-template-columns: 1fr;
+  }
+
+  .dashboard-content {
+    padding-inline: 10px;
+  }
+
+  .mobile-bottom-nav button {
+    font-size: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+
+/* Campus directory: photo-first cards with accessible whole-card interaction */
+.directory-content .directory-controls {grid-template-columns:auto minmax(160px,1fr) minmax(130px,.65fr);gap:10px;}
+.directory-content .directory-category-filter select,.directory-content .directory-college-filter select {width:100%; min-height:48px; padding:0 12px; background:#fff;color:#163954;border:1px solid #d9e3ec;border-radius:12px;font:inherit;font-size:13px;}
+.directory-content .directory-category-filter {grid-column:auto;min-width:0;}
+.directory-content .building-card {position:relative;border:1px solid #dce6ee;border-radius:18px;overflow:hidden;box-shadow:0 5px 18px #102e4d0c;transition:box-shadow .2s,transform .2s;}
+.directory-content .building-card:hover {box-shadow:0 12px 26px #102e4d20;transform:translateY(-2px);}
+.directory-content .campus-photo-wrap {position:relative;aspect-ratio:16/10;overflow:hidden;background:#e7eef4;}
+.directory-content .campus-photo-wrap .building-directory-photo {position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;border-radius:0;}
+.directory-content .campus-photo-unavailable {position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:7px;color:#54748e;font-size:12px;}
+.directory-content .campus-photo-code {position:absolute;top:12px;left:12px;border-radius:9px;background:#102e4de8;color:#fff;padding:7px 10px;font-size:13px;font-weight:700;}
+.directory-content .building-card .directory-card-body {padding:16px;}
+.directory-content .building-card .directory-tag {font-size:11px;color:#23618c;background:#eaf3fa;}
+.directory-content .building-card h3 {margin:8px 0;}
+.directory-content .campus-card-open {display:flex;align-items:center;justify-content:space-between;gap:12px;border:0;background:none;color:#102e4d;font:inherit;font-weight:750;font-size:17px;padding:0;width:100%;text-align:left;cursor:pointer;}
+.directory-content .campus-card-open::after {content:'';position:absolute;inset:0;z-index:1;}
+.directory-content .campus-card-open:focus-visible::after {outline:3px solid #1f6bad;outline-offset:-4px;border-radius:18px;}
+.directory-content .campus-card-open span {font-size:26px;line-height:1;color:#216aab;}
+.directory-content .building-card .directory-detail {min-height:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;color:#50697d;}
+.directory-content .campus-card-location {display:flex;align-items:center;gap:6px;color:#657d90;font-size:12px;margin-top:12px;}
+.directory-content .building-card .admin-card-actions {position:relative;z-index:2;}
+.directory-content .building-detail-page {scroll-margin-top:20px;margin:0;border:1px solid #dce6ee;border-radius:18px;padding:20px;background:#fff;}
+.directory-content .building-detail-page .building-detail-photo {display:block;width:100%;height:clamp(200px,40vw,380px);object-fit:cover;border-radius:12px;margin-bottom:16px;}
+.directory-content .building-detail-back {border:0;background:#eaf3fa;color:#145d97;border-radius:10px;min-height:44px;padding:10px 15px;font:inherit;font-weight:650;cursor:pointer;}
+.directory-content .building-detail-facts {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+.directory-content .building-detail-facts div,.directory-content .building-faculty-list article {padding:12px;border:1px solid #e0e9f0;border-radius:12px;background:#f8fafc;overflow-wrap:anywhere;}
+.directory-content .building-faculty-list {display:grid;gap:8px;}.directory-content .building-faculty-list article {display:grid;gap:4px;}
+@media(min-width:1050px){.directory-content .directory-controls {grid-template-columns:auto minmax(160px,1fr) minmax(130px,.7fr) minmax(130px,.6fr);}}
+@media(max-width:700px){.directory-content .directory-controls {grid-template-columns:repeat(2,minmax(0,1fr));}.directory-content .directory-tabs,.directory-content .directory-search {grid-column:1/-1;}.directory-content .directory-card-grid:not(.faculty-grid){grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}.directory-content .building-card .directory-card-body {padding:11px;}.directory-content .campus-card-open {font-size:15px;}.directory-content .campus-photo-code {font-size:11px;padding:5px 7px;top:7px;left:7px;}.directory-content .campus-card-location {font-size:11px;}.directory-content .building-detail-page {padding:12px;}}
+@media(max-width:360px){.directory-content .directory-card-grid:not(.faculty-grid){grid-template-columns:1fr;}}

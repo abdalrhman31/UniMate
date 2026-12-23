@@ -1,7 +1,16 @@
+import { getCampusRoomOptions, campusRoutePlaces } from './campusNavigation.js';
+import CampusMap3D from './CampusMap3D.jsx';
 import EmailsTab from './EmailsTab';
 import ChatbotWidget from './ChatbotWidget';
 import MarketplaceTab from './MarketplaceTab';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bell, BookOpen, Building2, CalendarDays, CircleUserRound, GraduationCap,
+  Grid2X2, HeartHandshake, Home, MapPin, Newspaper, Search, Settings,
+  UserRound, Wrench
+} from 'lucide-react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import './App.css';
 import universityLogo from './assets/gju-symbol.svg';
 import { supabase } from './supabase.js';
@@ -18,7 +27,11 @@ export default function App() {
   const [userToken, setUserToken] = useState('');
   const hasOutlookHandoff = Boolean(new URLSearchParams(window.location.hash.slice(1)).get('handoff'));
   const outlookHandoffPending = useRef(hasOutlookHandoff);
+  const [signupChallenge, setSignupChallenge] = useState('');
   const [verificationEmail, setVerificationEmail] = useState('');
+  const [signupRole, setSignupRole] = useState('student');
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [pendingAdminMessage, setPendingAdminMessage] = useState('');
   const [isPreviewSession, setIsPreviewSession] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCheckingSession, setIsCheckingSession] = useState(Boolean(supabase || hasOutlookHandoff));
@@ -122,6 +135,7 @@ export default function App() {
     setVerificationEmail('');
     setMessage('');
     setShowPassword(false);
+    setSignupRole('student');
   };
 
   const handleSubmit = async (event) => {
@@ -129,43 +143,7 @@ export default function App() {
     const formData = new FormData(event.currentTarget);
 
     if (verificationEmail) {
-      const code = formData.get('verificationCode').trim();
-      if (!supabase) {
-        setMessage('Supabase is not configured. Add the project URL and publishable key to .env.local.');
-        return;
-      }
-
-      setIsSubmitting(true);
-      setMessage('');
-      try {
-        const { data, error } = await supabase.auth.verifyOtp({
-          email: verificationEmail,
-          token: code,
-          type: 'signup',
-        });
-        if (error) {
-          setMessage(error.message);
-          return;
-        }
-        if (!data.session) {
-          setMessage('The code was accepted, but no signed-in session was returned. Please try signing in.');
-          return;
-        }
-
-        const name = data.user.user_metadata.full_name || verificationEmail.split('@')[0];
-        setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
-        setStudentId(String(data.user.id || ''));
-        setIsAdmin(false);
-        setAdminToken('');
-        setUserToken('');
-        setVerificationEmail('');
-        setScreen('home');
-      } catch (error) {
-        console.error('Could not verify the signup code.', error);
-        setMessage('Could not verify the code. Please try again.');
-      } finally {
-        setIsSubmitting(false);
-      }
+      await submitSignupCode('verify', formData.get('verificationCode').trim());
       return;
     }
 
@@ -193,6 +171,7 @@ export default function App() {
             full_name: formData.get('name')?.trim() || '',
             email: email,
             password: formData.get('password'),
+            role: signupRole,
           }),
         });
 
@@ -204,13 +183,9 @@ export default function App() {
           return;
         }
 
-        const name = formData.get('name')?.trim() || email.split('@')[0];
-        setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
-        setStudentId(String(resData.userId || ''));
-        setIsAdmin(false);
-        setAdminToken('');
-        setScreen('home');
-        setUserToken(resData.appToken || '');
+        if (!resData.challengeId) throw new Error('Restart the updated backend.');
+        setSignupChallenge(resData.challengeId);
+        setVerificationEmail(resData.email);
         setIsSubmitting(false);
         return;
       } catch (error) {
@@ -238,7 +213,9 @@ export default function App() {
         const resData = await res.json();
 
         if (!res.ok) {
-          setMessage(resData.error || 'Invalid email or password.');
+          setMessage(resData.reason
+            ? `${resData.error || 'Your account is suspended.'} Reason: ${resData.reason}`
+            : resData.error || 'Invalid email or password.');
           setIsSubmitting(false);
           return;
         }
@@ -246,8 +223,9 @@ export default function App() {
         const name = resData.user?.full_name || email.split('@')[0];
         setStudentName(name.trim().split(/[._-]/)[0] || 'Student');
         setStudentId(String(resData.user?.id || ''));
-        setIsAdmin(resData.role === 'admin');
-        setAdminToken(resData.role === 'admin' ? resData.adminToken : '');
+        setIsAdmin(resData.role === 'admin' || resData.role === 'super_admin');
+        setIsSuperAdmin(resData.role === 'super_admin');
+        setAdminToken(resData.role === 'admin' || resData.role === 'super_admin' ? resData.adminToken : '');
         setUserToken(resData.appToken || '');
         setScreen('home');
         setIsSubmitting(false);
@@ -261,34 +239,68 @@ export default function App() {
     }
   };
 
-  const resendVerificationCode = async () => {
-    if (!supabase || !verificationEmail) {
-      setMessage('Supabase is not configured. Add the project URL and publishable key to .env.local.');
-      return;
-    }
-
+  const submitSignupCode = async (action, code) => {
     setIsSubmitting(true);
     setMessage('');
     try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: verificationEmail,
+      const response = await fetch('http://localhost:5000/api/register/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: signupChallenge, code }),
       });
-      if (error) {
-        setMessage(error.message);
+      const data = await response.json();
+      if (!response.ok) return setMessage(data.error || 'Verification failed.');
+      if (action === 'resend') return setMessage('New code sent. Check your inbox.');
+      if (data.pendingAdmin) {
+        setVerificationEmail('');
+        setSignupChallenge('');
+        setPendingAdminMessage(data.message);
+        setScreen('pending');
         return;
       }
-      setMessage(`A new verification code was sent to ${verificationEmail}.`);
-    } catch (error) {
-      console.error('Could not resend the signup verification code.', error);
-      setMessage('Could not resend the verification code. Please try again.');
+      setStudentName(data.name.split(/[._-]/)[0]);
+      setStudentId(String(data.userId));
+      setIsAdmin(false);
+      setAdminToken('');
+      setIsSuperAdmin(false);
+      setUserToken(data.appToken);
+      setVerificationEmail('');
+      setSignupChallenge('');
+      setScreen('home');
+    } catch {
+      setMessage('Could not reach the verification service. Try again.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const resendVerificationCode = () => submitSignupCode('resend');
+
   if (isCheckingSession) {
     return <main className="auth-loading" aria-live="polite">Checking your sign-in…</main>;
+  }
+
+  if (screen === 'pending') {
+    return (
+      <main className="pending-admin-page">
+        <section className="pending-admin-card" role="status">
+          <span className="eyebrow">ADMIN ACCOUNT</span>
+          <h1>Approval pending</h1>
+          <p>{pendingAdminMessage}</p>
+          <button
+            type="button"
+            className="submit-button"
+            onClick={() => {
+              setPendingAdminMessage('');
+              setScreen('auth');
+              setMode('signin');
+            }}
+          >
+            Back to sign in
+          </button>
+        </section>
+      </main>
+    );
   }
 
   if (screen === 'home') {
@@ -297,6 +309,7 @@ export default function App() {
         studentName={studentName}
         studentId={studentId}
         isAdmin={isAdmin}
+        isSuperAdmin={isSuperAdmin}
         adminToken={adminToken}
         userToken={userToken}
         authMessage={dashboardMessage}
@@ -313,6 +326,7 @@ export default function App() {
           setIsPreviewSession(false);
           setIsAdmin(false);
           setAdminToken('');
+          setIsSuperAdmin(false);
           setStudentId('');
           setUserToken('');
           setDashboardMessage('');
@@ -370,7 +384,7 @@ export default function App() {
             </h2>
             <p>
               {verificationEmail
-                ? `Enter the six-digit code sent to ${verificationEmail}.`
+                ? `Enter the six-digit code sent to ${verificationEmail}. It expires in 10 minutes.`
                 : isSignIn
                   ? 'Enter your details to continue to your study space.'
                   : 'Create a new account and start organizing your university life.'}
@@ -404,6 +418,32 @@ export default function App() {
                 Create account
               </button>
             </div>
+          )}
+
+          {!isSignIn && !verificationEmail && (
+            <fieldset className="account-type-options">
+              <legend>Account type</legend>
+              <label>
+                <input
+                  type="radio"
+                  name="accountType"
+                  value="student"
+                  checked={signupRole === 'student'}
+                  onChange={() => setSignupRole('student')}
+                />
+                Student Account
+              </label>
+              <label>
+                <input
+                  type="radio"
+                  name="accountType"
+                  value="admin"
+                  checked={signupRole === 'admin'}
+                  onChange={() => setSignupRole('admin')}
+                />
+                Admin Account
+              </label>
+            </fieldset>
           )}
 
           <form className="auth-form" onSubmit={handleSubmit}>
@@ -856,6 +896,55 @@ const mapBuildingRecord = (record) => ({
   floors: record.floors || '',
 });
 
+function CampusDirectoryMap({ buildings, onSelect }) {
+  const mapRef = useRef(null);
+  const mapInstanceRef = useRef(null);
+
+  useEffect(() => {
+    if (!mapRef.current) return undefined;
+    const mappedBuildings = (buildings || []).filter((building) =>
+      building.latitude != null && building.longitude != null && Number.isFinite(Number(building.latitude)) && Number.isFinite(Number(building.longitude))
+    );
+    if (!mappedBuildings.length) {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+      return undefined;
+    }
+    if (!mapInstanceRef.current) {
+      mapInstanceRef.current = L.map(mapRef.current, { scrollWheelZoom: false });
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+      }).addTo(mapInstanceRef.current);
+    }
+    mapInstanceRef.current.eachLayer((layer) => {
+      if (layer instanceof L.Marker) mapInstanceRef.current.removeLayer(layer);
+    });
+    const coordinates = mappedBuildings.map((building) => [Number(building.latitude), Number(building.longitude)]);
+    mappedBuildings.forEach((building) => {
+      const marker = L.marker([Number(building.latitude), Number(building.longitude)]).addTo(mapInstanceRef.current);
+      marker.bindPopup(
+        `<strong>${building.name}</strong><br>${building.category || ''}<br><button type="button" data-building-id="${building.id}">View Details</button>`
+      );
+      marker.on('popupopen', (event) => {
+        const button = event.popup._contentNode?.querySelector('[data-building-id]');
+        button?.addEventListener('click', () => onSelect(building), { once: true });
+      });
+    });
+    if (coordinates.length === 1) mapInstanceRef.current.setView(coordinates[0], 17);
+    else mapInstanceRef.current.fitBounds(coordinates, { padding: [30, 30] });
+    return undefined;
+  }, [buildings, onSelect]);
+
+  const hasCoordinates = (buildings || []).some((building) =>
+    Number.isFinite(Number(building.latitude)) && Number.isFinite(Number(building.longitude))
+  );
+  return hasCoordinates
+    ? <div ref={mapRef} className="campus-directory-map" aria-label="Campus map" />
+    : <p className="campus-map-empty">Verified building coordinates are not available. Use the official GJU campus directory until coordinates are confirmed.</p>;
+}
+
 const mapNewsRecord = (record) => ({
   ...record,
   date: typeof record.date === 'string' ? record.date.slice(0, 10) : '',
@@ -899,6 +988,11 @@ const adminFields = {
     { name: 'location', label: 'Location', required: true, maxLength: 255 },
     { name: 'details', label: 'Details', type: 'textarea', required: true, maxLength: 1000 },
     { name: 'floors', label: 'Floors', required: true, maxLength: 50 },
+    { name: 'category', label: 'Category', maxLength: 50 },
+    { name: 'image_url', label: 'Official photo URL', type: 'url', maxLength: 500 },
+    { name: 'latitude', label: 'Verified latitude', type: 'number' },
+    { name: 'longitude', label: 'Verified longitude', type: 'number' },
+    { name: 'source_url', label: 'Official source URL', type: 'url', maxLength: 500 },
   ],
   news: [
     { name: 'title', label: 'Headline', required: true, maxLength: 200 },
@@ -1093,7 +1187,7 @@ function AdminReportPhoto({ reportId, adminToken }) {
     />
   );
 }
-function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onSignOut, authMessage, isPreviewSession }) {
+function Dashboard({ studentName, studentId, isAdmin, isSuperAdmin, adminToken, userToken, onSignOut, authMessage, isPreviewSession }) {
   const [activeSection, setActiveSection] = useState('overview');
     // Campus Issue Reporting - My Reports
   const [campusReports, setCampusReports] = useState([]);
@@ -1142,16 +1236,6 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
           if (Array.isArray(parsedCourses)) {
             localCourses = parsedCourses.map(mapSemesterCourse).filter(Boolean);
           }
-        } else if (studentId) {
-          const legacyCourses = JSON.parse(
-            window.localStorage.getItem('unimate.semesterCourses.v1') || '[]',
-          );
-          if (Array.isArray(legacyCourses)) {
-            localCourses = legacyCourses
-              .map(mapSemesterCourse)
-              .filter((course) => course && course.id.startsWith('course-'));
-          }
-          window.localStorage.setItem(courseStorageKey, JSON.stringify(localCourses));
         }
       } catch (error) {
         console.error('Could not load this student’s saved semester courses.', error);
@@ -1272,6 +1356,22 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const [directoryTab, setDirectoryTab] = useState('buildings');
   const [directoryCollege, setDirectoryCollege] = useState('All colleges');
   const [adminMessage, setAdminMessage] = useState('');
+  const [adminRequests, setAdminRequests] = useState([]);
+  const [adminRequestsLoading, setAdminRequestsLoading] = useState(false);
+  const [adminRequestsError, setAdminRequestsError] = useState('');
+  const [adminRequestActionId, setAdminRequestActionId] = useState(null);
+  const [students, setStudents] = useState([]);
+  const [studentStats, setStudentStats] = useState({ total: 0, active: 0, suspended: 0 });
+  const [studentsLoading, setStudentsLoading] = useState(false);
+  const [studentsError, setStudentsError] = useState('');
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentFilter, setStudentFilter] = useState('all');
+  const [studentSort, setStudentSort] = useState('newest');
+  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [studentActionDialog, setStudentActionDialog] = useState(null);
+  const [studentActionReason, setStudentActionReason] = useState('');
+  const [studentDeleteEmail, setStudentDeleteEmail] = useState('');
+  const [studentDetails, setStudentDetails] = useState(null);
     // Campus Reports - Admin
   const [adminReports, setAdminReports] = useState([]);
   const [adminReportsLoading, setAdminReportsLoading] = useState(false);
@@ -1281,6 +1381,118 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const [isAdminSaving, setIsAdminSaving] = useState(false);
   const [outlookConnection, setOutlookConnection] = useState(null);
   const [outlookMessage, setOutlookMessage] = useState('');
+
+  const loadAdminRequests = useCallback(async () => {
+    if (!isSuperAdmin || !adminToken) return;
+    setAdminRequestsLoading(true);
+    setAdminRequestsError('');
+    try {
+      const response = await fetch('http://localhost:5000/api/admin/requests', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load admin requests.');
+      setAdminRequests(data.requests || []);
+    } catch (error) {
+      setAdminRequestsError(error.message || 'Could not load admin requests.');
+    } finally {
+      setAdminRequestsLoading(false);
+    }
+  }, [adminToken, isSuperAdmin]);
+
+  useEffect(() => {
+    if (isSuperAdmin) loadAdminRequests();
+  }, [isSuperAdmin, loadAdminRequests]);
+
+  const loadStudents = useCallback(async () => {
+    if (!isSuperAdmin || !adminToken) return;
+    setStudentsLoading(true);
+    setStudentsError('');
+    try {
+      const response = await fetch('http://localhost:5000/api/super-admin/students', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load students.');
+      setStudents(data.students || []);
+      setStudentStats({ total: data.total || 0, active: data.active || 0, suspended: data.suspended || 0 });
+    } catch (error) {
+      setStudentsError(error.message || 'Could not load students.');
+    } finally {
+      setStudentsLoading(false);
+    }
+  }, [adminToken, isSuperAdmin]);
+
+  useEffect(() => {
+    if (isSuperAdmin) loadStudents();
+  }, [isSuperAdmin, loadStudents]);
+
+  const openStudentDetails = async (student) => {
+    setSelectedStudent(student);
+    setStudentDetails(null);
+    try {
+      const response = await fetch(`http://localhost:5000/api/super-admin/students/${student.id}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await response.json();
+      if (response.ok) setStudentDetails(data);
+      else setStudentsError(data.error || 'Could not load student details.');
+    } catch (error) {
+      setStudentsError(error.message || 'Could not load student details.');
+    }
+  };
+
+  const performStudentAction = async () => {
+    if (!studentActionDialog) return;
+    const { student, action } = studentActionDialog;
+    if (action === 'delete' && studentDeleteEmail.trim().toLowerCase() !== student.email.toLowerCase()) {
+      setStudentsError('Enter the student email exactly to confirm deletion.');
+      return;
+    }
+    if (action === 'suspend' && !studentActionReason.trim()) {
+      setStudentsError('A suspension reason is required.');
+      return;
+    }
+    try {
+      const endpoint = action === 'suspend' ? 'suspend' : action === 'reactivate' ? 'reactivate' : '';
+      const response = await fetch(
+        `http://localhost:5000/api/super-admin/students/${student.id}${endpoint ? `/${endpoint}` : ''}`,
+        {
+          method: action === 'delete' ? 'DELETE' : 'POST',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(action === 'delete' ? { email: studentDeleteEmail } : action === 'suspend' ? { reason: studentActionReason } : {}),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Student action failed.');
+      setStudentActionDialog(null);
+      setStudentActionReason('');
+      setStudentDeleteEmail('');
+      setSelectedStudent(null);
+      setStudentDetails(null);
+      await loadStudents();
+    } catch (error) {
+      setStudentsError(error.message || 'Student action failed.');
+    }
+  };
+
+  const updateAdminRequest = async (id, action) => {
+    setAdminRequestActionId(id);
+    setAdminRequestsError('');
+    try {
+      const response = await fetch(`http://localhost:5000/api/admin/requests/${id}/${action}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not update admin request.');
+      await loadAdminRequests();
+    } catch (error) {
+      setAdminRequestsError(error.message || 'Could not update admin request.');
+    } finally {
+      setAdminRequestActionId(null);
+    }
+  };
   const [isOutlookBusy, setIsOutlookBusy] = useState(false);
   const [pendingEmailDrafts, setPendingEmailDrafts] = useState([]);
   const [emailDraftsLoaded, setEmailDraftsLoaded] = useState(false);
@@ -1312,8 +1524,47 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const [newsCategory, setNewsCategory] = useState('All stories');
   const [newsArticles, setNewsArticles] = useState([...sampleEmailNews, ...sampleGjuNews]);
   const [newsLoaded, setNewsLoaded] = useState(false);
-  const [liveBuildings, setLiveBuildings] = useState(campusBuildings);
+  const [liveBuildings, setLiveBuildings] = useState([]);
+  const [buildingLoadError, setBuildingLoadError] = useState(false);
   const [liveBuildingsLoaded, setLiveBuildingsLoaded] = useState(false);
+  const [directoryCategory, setDirectoryCategory] = useState('All');
+  const [selectedBuilding, setSelectedBuilding] = useState(null);
+  const [navigationRequest, setNavigationRequest] = useState(null);
+  const [buildingDetailsLoading, setBuildingDetailsLoading] = useState(false);
+  const [buildingDetailError, setBuildingDetailError] = useState('');
+  useEffect(() => { if (selectedBuilding?.id) document.querySelector('.building-detail-page')?.scrollIntoView({block:'start'}); }, [selectedBuilding?.id]);
+
+  const openBuildingDetails = useCallback(async (building) => {
+    setSelectedBuilding({ ...building, departments: [], facilities: [], faculty: [] });
+    setBuildingDetailError('');
+    setBuildingDetailsLoading(true);
+    try {
+      const response = await fetch(`http://localhost:5000/api/buildings/${building.id}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load building details.');
+      setSelectedBuilding(data);
+    } catch (error) {
+      setBuildingDetailError('Could not load additional details. Check the backend and try again.');
+    } finally {
+      setBuildingDetailsLoading(false);
+    }
+  }, []);
+
+  const openBuildingForRoom = useCallback((room) => {
+    const destination = getCampusRoomOptions(room)[0];
+    if (!destination) return;
+    setSelectedBuilding(null);
+    setNavigationRequest({ ...destination, requestId: Date.now() });
+    setActiveSection('directory');
+    setDirectoryTab('buildings');
+  }, []);
+  const navigateToBuilding = (building) => {
+    const code = String(building.code || '').trim().toUpperCase();
+    setSelectedBuilding(null);
+    setNavigationRequest({ code, room: '', requestId: Date.now() });
+    setActiveSection('directory');
+    setDirectoryTab('buildings');
+  };
   const [selectedBusId, setSelectedBusId] = useState(demoBuses[0].id);
   const selectedBus = demoBuses.find((bus) => bus.id === selectedBusId) || demoBuses[0];
   const mapUrl = `https://maps.google.com/maps?q=${selectedBus.latitude},${selectedBus.longitude}&z=15&output=embed`;
@@ -1352,6 +1603,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
       })
       .catch((error) => {
         console.error('Could not load campus buildings.', error);
+        setBuildingLoadError(true);
       });
     fetch('http://localhost:5000/api/news')
       .then((res) => {
@@ -1983,7 +2235,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
 
   const normalizedDirectorySearch = directorySearch.trim().toLowerCase();
   const currentFacultyList = facultyLoaded ? liveFaculty : facultyDirectory;
-  const currentBuildingList = liveBuildingsLoaded ? liveBuildings : campusBuildings;
+  const currentBuildingList = [...liveBuildings].sort((a,b) => { const x = /^[A-Z]$/.test(a.code); const y = /^[A-Z]$/.test(b.code); return Number(y)-Number(x) || a.code.localeCompare(b.code); });
   const directoryColleges = [...new Map([
     ...currentBuildingList.map((building) => building.college),
     ...currentFacultyList.map((faculty) => faculty.college),
@@ -1999,10 +2251,15 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
       building.college,
       building.location,
       building.details,
-    ].some((value) => value.toLowerCase().includes(normalizedDirectorySearch));
-    return matchesSearch && (
+      building.departments_text,
+      building.facilities_text,
+    ].some((value) => String(value ?? '').toLowerCase().includes(normalizedDirectorySearch));
+    const matchesCategory = directoryCategory === 'All'
+      || String(building.category || '').toLowerCase() === directoryCategory.toLowerCase();
+    return matchesSearch && matchesCategory && (
       directoryCollege === 'All colleges'
       || normalizeCollegeName(building.college) === directoryCollege
+      || String(building.departments_text || '').split('||').some(name => normalizeCollegeName(name) === directoryCollege)
     );
   });
 
@@ -2013,6 +2270,8 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
       faculty.college,
       faculty.department,
       faculty.office,
+      faculty.office?.replace(/\s/g, ''),
+      faculty.email,
     ].some((value) => value.toLowerCase().includes(normalizedDirectorySearch));
     return matchesSearch && (
       directoryCollege === 'All colleges'
@@ -2260,6 +2519,23 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
 
   return (
     <main className="dashboard-page" dir="ltr">
+      <nav className="mobile-bottom-nav" aria-label="Primary mobile navigation">
+        <button type="button" className={activeSection === 'overview' && !showTodaySchedule ? 'active' : ''} onClick={() => { setActiveSection('overview'); setShowTodaySchedule(false); }}>
+          <Home aria-hidden="true" /><span>Home</span>
+        </button>
+        <button type="button" className={activeSection === 'overview' && showTodaySchedule ? 'active' : ''} onClick={() => { setActiveSection('overview'); setShowTodaySchedule(true); }}>
+          <CalendarDays aria-hidden="true" /><span>Schedule</span>
+        </button>
+        <button type="button" className={activeSection === 'directory' || activeSection === 'bus-tracker' || activeSection === 'news' ? 'active' : ''} onClick={() => setActiveSection('directory')}>
+          <Building2 aria-hidden="true" /><span>Campus</span>
+        </button>
+        <button type="button" className={activeSection === 'lost-found' || activeSection === 'marketplace' || activeSection === 'reports' ? 'active' : ''} onClick={() => setActiveSection('lost-found')}>
+          <Grid2X2 aria-hidden="true" /><span>Services</span>
+        </button>
+        <button type="button" onClick={() => setActiveSection('overview')}>
+          <CircleUserRound aria-hidden="true" /><span>Profile</span>
+        </button>
+      </nav>
       {isSidebarOpen && (
         <button
           className="dashboard-sidebar-backdrop"
@@ -2338,6 +2614,36 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
               }}
             >
               <span aria-hidden="true">▣</span>Manage Reports
+            </button>
+          )}
+          {isSuperAdmin && (
+            <button
+              className={`nav-link${activeSection === 'admin-requests' ? ' selected' : ''}`}
+              type="button"
+              onClick={() => {
+                setIsSidebarOpen(false);
+                setActiveSection('admin-requests');
+              }}
+            >
+              <span aria-hidden="true">✓</span>
+              Admin Requests
+              {adminRequests.filter((request) => request.approval_status === 'pending').length > 0 && (
+                <span className="notification-badge">
+                  {adminRequests.filter((request) => request.approval_status === 'pending').length}
+                </span>
+              )}
+            </button>
+          )}
+          {isSuperAdmin && (
+            <button
+              className={`nav-link${activeSection === 'manage-students' ? ' selected' : ''}`}
+              type="button"
+              onClick={() => {
+                setIsSidebarOpen(false);
+                setActiveSection('manage-students');
+              }}
+            >
+              <span aria-hidden="true">♟</span>Manage Students
             </button>
           )}
 
@@ -2498,6 +2804,20 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
               </article>
             </section>
 
+            <section className="dashboard-card quick-access-panel" aria-labelledby="quick-access-heading">
+              <div className="section-heading">
+                <div><span className="section-kicker">SHORTCUTS</span><h2 id="quick-access-heading">Quick access</h2></div>
+              </div>
+              <div className="quick-access-grid">
+                <button type="button" onClick={() => setActiveSection('marketplace')}><HeartHandshake aria-hidden="true" /><span>Marketplace</span></button>
+                <button type="button" onClick={() => setActiveSection('lost-found')}><Search aria-hidden="true" /><span>Lost &amp; Found</span></button>
+                <button type="button" onClick={() => setActiveSection('reports')}><Wrench aria-hidden="true" /><span>Report issue</span></button>
+                <button type="button" onClick={() => setActiveSection('bus-tracker')}><MapPin aria-hidden="true" /><span>Bus tracker</span></button>
+                <button type="button" onClick={() => setActiveSection('news')}><Newspaper aria-hidden="true" /><span>GJU News</span></button>
+                <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('unimate:ask-ai', { detail: 'Open the UniMate AI assistant.' }))}><GraduationCap aria-hidden="true" /><span>AI assistant</span></button>
+              </div>
+            </section>
+
             <div className="dashboard-lower-grid">
               <section className="dashboard-card schedule-card" id="schedule">
                 <div className="section-heading">
@@ -2554,7 +2874,10 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
                       <span className={`lecture-marker ${minutesUntil !== null ? 'lecture-marker-soon' : ['blue-marker', 'gold-marker', 'green-marker'][index % 3]}`} />
                       <div>
                         <strong>{course.name}</strong>
-                        <span>{course.schedule} · {course.location}</span>
+                        <span>{course.schedule} · </span>
+                        {getCampusRoomOptions(course.location).length > 0
+                          ? getCampusRoomOptions(course.location).map(({room}) => <button key={room} type="button" className="schedule-room-link campus-nav-room" onClick={() => openBuildingForRoom(room)} title="Show building on campus map"><MapPin size={13}/> {room} <span>View on map</span></button>)
+                          : <span>{course.location || 'Location not specified'}</span>}
                         {minutesUntil !== null && (
                           <span className="lecture-start-alert">
                             {minutesUntil === 0 ? 'Class is starting now' : `Starts in ${minutesUntil} min`}
@@ -2902,9 +3225,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
               <span className="directory-hero-icon" aria-hidden="true">▦</span>
             </section>
 
-            <p className="directory-demo-note">
-              Sample directory for layout preview only. Names, locations, and contact details are synchronized with the database when available.
-            </p>
+
 
             <section className="directory-controls" aria-label="Search the campus directory">
               <div className="directory-tabs" role="tablist" aria-label="Directory type">
@@ -2913,7 +3234,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
                   type="button"
                   role="tab"
                   aria-selected={directoryTab === 'buildings'}
-                  onClick={() => setDirectoryTab('buildings')}
+                  onClick={() => { setSelectedBuilding(null); setDirectoryTab('buildings'); }}
                 >
                   <span aria-hidden="true">▦</span> Buildings
                 </button>
@@ -2922,7 +3243,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
                   type="button"
                   role="tab"
                   aria-selected={directoryTab === 'faculty'}
-                  onClick={() => setDirectoryTab('faculty')}
+                  onClick={() => { setSelectedBuilding(null); setDirectoryTab('faculty'); }}
                 >
                   <span aria-hidden="true">♙</span> Faculty
                 </button>
@@ -2946,11 +3267,19 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
                   {directoryColleges.map((college) => <option key={college}>{college}</option>)}
                 </select>
               </label>
+              {directoryTab === 'buildings' && <label className="directory-category-filter">
+                <span className="visually-hidden">Filter by category</span>
+                <select value={directoryCategory} onChange={(event) => setDirectoryCategory(event.target.value)}>
+                  {['All', 'Academic', 'Administrative', 'Library', 'Laboratories', 'Student Services', 'Sports', 'Medical', 'Other'].map((category) => (
+                    <option key={category} value={category}>{category === 'All' ? 'All building types' : category}</option>
+                  ))}
+                </select>
+              </label>}
             </section>
 
             {directoryTab === 'buildings' ? (
               <section className="directory-results" aria-label="Campus buildings">
-                <div className="section-heading">
+                <div hidden={Boolean(selectedBuilding)}><div className="section-heading">
                   <div>
                     <span className="section-kicker">EXPLORE THE CAMPUS</span>
                     <h2>Campus buildings <span className="listing-count">{filteredBuildings.length}</span></h2>
@@ -2971,22 +3300,22 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
                     saving={isAdminSaving}
                   />
                 )}
+                <CampusMap3D buildings={liveBuildings} onSelect={openBuildingDetails} navigationRequest={navigationRequest} />
+                {filteredBuildings.some(b => b.latitude != null && b.longitude != null) && <CampusDirectoryMap buildings={filteredBuildings} onSelect={openBuildingDetails} />}
                 {filteredBuildings.length ? (
                   <div className="directory-card-grid">
                     {filteredBuildings.map((building, index) => (
                       <article className="directory-card building-card" key={building.id || building.code}>
-                        <div className={`directory-card-art building-art building-art-${index % 3}`}>
-                          <span className="building-art-symbol" aria-hidden="true">▦</span>
-                          <span className="building-code">{building.code}</span>
+                        <div className="campus-photo-wrap">
+                          <div className="campus-photo-unavailable"><Building2 size={28}/><span>Photo unavailable</span></div>
+                          {building.image_url && <img className="building-directory-photo" src={building.image_url} alt={building.name} loading="lazy" onError={event => { event.currentTarget.style.display = 'none'; }} />}
+                          <span className="campus-photo-code">{building.code}</span>
                         </div>
                         <div className="directory-card-body">
-                          <span className="directory-tag">{building.college}</span>
-                          <h3>{building.name}</h3>
-                          <p className="directory-detail">{building.details}</p>
-                          <div className="directory-meta-row">
-                            <span><strong>Location</strong>{building.location}</span>
-                            <span><strong>Building</strong>{building.floors}</span>
-                          </div>
+                          <span className="directory-tag">{building.category || building.college || 'Campus'}</span>
+                          <h3><button className="campus-card-open" type="button" onClick={() => openBuildingDetails(building)}>{building.name}<span aria-hidden="true">›</span></button></h3>
+                          {building.details && <p className="directory-detail">{building.details}</p>}
+                          <div className="campus-card-location"><MapPin size={15}/>{building.location}</div>
                           {isAdmin && (
                             <div className="admin-card-actions">
                               <button type="button" onClick={() => openAdminEditor('building', building)}>Edit</button>
@@ -3000,9 +3329,53 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
                 ) : (
                   <div className="empty-listings">
                     <span aria-hidden="true">▦</span>
-                    <h3>No matching buildings</h3>
-                    <p>Try another name, location, or college filter.</p>
+                    <h3>{buildingLoadError ? 'Could not load buildings' : !liveBuildingsLoaded ? 'Loading campus buildings...' : 'No matching buildings'}</h3>
+                    <p>{buildingLoadError ? 'Check that the backend is running, then refresh.' : liveBuildingsLoaded ? 'Try another name or filter.' : ''}</p>
                   </div>
+                )}
+                </div>
+                {selectedBuilding && (
+                  <section className="building-detail-page" aria-labelledby="building-detail-title">
+                    <button type="button" className="building-detail-back" onClick={() => setSelectedBuilding(null)}>← Back to buildings</button>
+                    {buildingDetailError && <p role="alert">{buildingDetailError}</p>}
+                    {buildingDetailsLoading ? <p>Loading building…</p> : (
+                      <>
+                        {selectedBuilding.image_url && <img className="building-detail-photo" src={selectedBuilding.image_url} alt={selectedBuilding.name} />}
+                        <span className="section-kicker">{selectedBuilding.category || 'Campus building'} · {selectedBuilding.code}</span>
+                        <h2 id="building-detail-title">{selectedBuilding.name}</h2>
+                        {campusRoutePlaces.some(place => place.code === String(selectedBuilding.code || '').trim().toUpperCase()) && <button type="button" className="campus-nav-detail" onClick={() => navigateToBuilding(selectedBuilding)}> <MapPin size={17}/> Locate on campus map</button>}
+                        <p>{selectedBuilding.details || 'Not Available'}</p>
+                        <dl className="building-detail-facts">
+                          <div><dt>Campus location</dt><dd>{selectedBuilding.location || 'Not Available'}</dd></div>
+                          <div><dt>Floors</dt><dd>{selectedBuilding.floors || 'Not Available'}</dd></div>
+                          <div><dt>Opening hours</dt><dd>{selectedBuilding.opening_hours || 'Not Available'}</dd></div>
+                          <div><dt>Official source</dt><dd>{selectedBuilding.source_url ? <a href={selectedBuilding.source_url} target="_blank" rel="noreferrer">Official GJU information</a> : 'Not Available'}</dd></div>
+                        </dl>
+                        <h3>Departments and schools</h3>
+                        {selectedBuilding.departments?.some(item => !item.verified) && <p className="directory-detail">Some locations are inferred from the faculty office directory and are not yet confirmed.</p>}
+                        <p>{selectedBuilding.departments?.length ? selectedBuilding.departments.map((item) => item.name).join(' · ') : 'Not Available'}</p>
+                        <h3>Facilities and services</h3>
+                        <p>{selectedBuilding.facilities?.length ? selectedBuilding.facilities.map((item) => item.name).join(' · ') : 'Not Available'}</p>
+                        <h3>Faculty and staff offices</h3>
+                        {selectedBuilding.faculty?.length ? (
+                          <div className="building-faculty-list">
+                            {selectedBuilding.faculty.map((facultyMember) => (
+                              <article key={facultyMember.id}>
+                                <strong>{facultyMember.full_name}</strong>
+                                <span>{facultyMember.position}</span>
+                                <span>{facultyMember.department}</span>
+                                {facultyMember.email && <a href={`mailto:${facultyMember.email}`}>{facultyMember.email}</a>}
+                                <small>{facultyMember.office_room}{facultyMember.office_hours ? ` · ${facultyMember.office_hours}` : ''}</small>
+                              </article>
+                            ))}
+                          </div>
+                        ) : <p>Not Available</p>}
+                        {selectedBuilding.latitude != null && selectedBuilding.longitude != null && (
+                          <a className="building-map-button" href={`https://maps.google.com/maps?q=${selectedBuilding.latitude},${selectedBuilding.longitude}`} target="_blank" rel="noreferrer">View on Map</a>
+                        )}
+                      </>
+                    )}
+                  </section>
                 )}
               </section>
             ) : (
@@ -3332,7 +3705,147 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
               }}
             />
           </div>
-                        ) : activeSection === 'admin-reports' && isAdmin ? (
+        ) : activeSection === 'manage-students' && isSuperAdmin ? (
+          <div className="dashboard-content">
+            <section className="dashboard-card manage-students-panel">
+              <span className="section-kicker">SUPER ADMINISTRATION</span>
+              <h1>Manage Students</h1>
+              <div className="student-stat-grid">
+                <div><strong>{studentStats.total}</strong><span>Total students</span></div>
+                <div><strong>{studentStats.active}</strong><span>Active students</span></div>
+                <div><strong>{studentStats.suspended}</strong><span>Suspended students</span></div>
+              </div>
+              <div className="student-management-tools">
+                <input value={studentSearch} onChange={(event) => setStudentSearch(event.target.value)} placeholder="Search name, student ID, or email" />
+                <select value={studentFilter} onChange={(event) => setStudentFilter(event.target.value)}>
+                  <option value="all">All statuses</option>
+                  <option value="active">Active</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+                <select value={studentSort} onChange={(event) => setStudentSort(event.target.value)}>
+                  <option value="newest">Newest</option>
+                  <option value="oldest">Oldest</option>
+                </select>
+              </div>
+              {studentsLoading && <p>Loading students…</p>}
+              {studentsError && <p className="form-message" role="alert">{studentsError}</p>}
+              <div className="student-management-table">
+                {students
+                  .filter((student) => {
+                    const query = studentSearch.trim().toLowerCase();
+                    const matchesSearch = !query || [student.full_name, student.student_id, student.email].some((value) => String(value || '').toLowerCase().includes(query));
+                    const status = student.account_status || 'active';
+                    return matchesSearch && (studentFilter === 'all' || status === studentFilter);
+                  })
+                  .sort((a, b) => {
+                    const diff = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+                    return studentSort === 'oldest' ? diff : -diff;
+                  })
+                  .map((student) => (
+                    <article className="student-management-row" key={student.id}>
+                      <div>
+                        <strong>{student.full_name}</strong>
+                        <span>{student.email}</span>
+                        <small>{student.student_id || 'No student ID'} · {student.created_at ? new Date(student.created_at).toLocaleString() : ''}</small>
+                      </div>
+                      <div>
+                        <span>Email: {Number(student.email_verified) === 1 ? 'Verified' : 'Not verified'}</span>
+                        <strong className={`student-status ${student.account_status || 'active'}`}>{student.account_status || 'active'}</strong>
+                      </div>
+                      <div className="student-actions">
+                        <button type="button" onClick={() => openStudentDetails(student)}>View</button>
+                        {(student.account_status || 'active') === 'active'
+                          ? <button type="button" className="admin-delete-button" onClick={() => setStudentActionDialog({ student, action: 'suspend' })}>Suspend</button>
+                          : <button type="button" onClick={() => setStudentActionDialog({ student, action: 'reactivate' })}>Reactivate</button>}
+                        <button type="button" className="admin-delete-button" onClick={() => setStudentActionDialog({ student, action: 'delete' })}>Delete</button>
+                      </div>
+                    </article>
+                  ))}
+              </div>
+            </section>
+
+            {selectedStudent && (
+              <section className="dashboard-card student-details-panel">
+                <h2>{selectedStudent.full_name}</h2>
+                <p>{selectedStudent.email}</p>
+                {!studentDetails ? <p>Loading activity…</p> : (
+                  <div>
+                    <p>Courses: {studentDetails.activity.courses.length} · Lost & Found: {studentDetails.activity.lostFound.length} · Marketplace: {studentDetails.activity.marketplace.length} · Reports: {studentDetails.activity.reports.length}</p>
+                    <h3>Suspension history</h3>
+                    {studentDetails.audit.length ? studentDetails.audit.map((entry, index) => (
+                      <p key={`${entry.created_at}-${index}`}>{entry.action} — {entry.reason || 'No reason'} — {new Date(entry.created_at).toLocaleString()}</p>
+                    )) : <p>No management actions recorded.</p>}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {studentActionDialog && (
+              <div className="confirmation-backdrop" role="presentation">
+                <section className="confirmation-dialog" role="dialog" aria-modal="true" aria-labelledby="student-action-title">
+                  <h2 id="student-action-title">
+                    {studentActionDialog.action === 'delete' ? 'Permanently delete student?' : studentActionDialog.action === 'suspend' ? 'Suspend student?' : 'Reactivate student?'}
+                  </h2>
+                  <p><strong>{studentActionDialog.student.full_name}</strong> ({studentActionDialog.student.email})</p>
+                  {studentActionDialog.action === 'suspend' && (
+                    <label>
+                      Suspension reason
+                      <textarea value={studentActionReason} onChange={(event) => setStudentActionReason(event.target.value)} />
+                    </label>
+                  )}
+                  {studentActionDialog.action === 'delete' && (
+                    <p>This permanently deletes the account and associated personal data and content. Enter the student's email to confirm.</p>
+                  )}
+                  {studentActionDialog.action === 'delete' && (
+                    <input value={studentDeleteEmail} onChange={(event) => setStudentDeleteEmail(event.target.value)} placeholder="Student university email" />
+                  )}
+                  <div className="confirmation-actions">
+                    <button type="button" onClick={() => { setStudentActionDialog(null); setStudentActionReason(''); setStudentDeleteEmail(''); }}>Cancel</button>
+                    <button type="button" className="admin-delete-button" onClick={performStudentAction}>Confirm</button>
+                  </div>
+                </section>
+              </div>
+            )}
+          </div>
+        ) : activeSection === 'admin-requests' && isSuperAdmin ? (
+          <div className="dashboard-content">
+            <section className="dashboard-card admin-requests-panel">
+              <span className="section-kicker">SUPER ADMINISTRATION</span>
+              <h1>Admin Requests</h1>
+              {adminRequestsLoading && <p>Loading requests…</p>}
+              {adminRequestsError && <p className="form-message" role="alert">{adminRequestsError}</p>}
+              {!adminRequestsLoading && adminRequests.length === 0 && <p>No admin requests have been submitted.</p>}
+              {!adminRequestsLoading && adminRequests.length > 0 && (
+                <div className="admin-requests-table">
+                  {adminRequests.map((request) => (
+                    <article className="admin-request-row" key={request.id}>
+                      <div>
+                        <strong>{request.full_name}</strong>
+                        <span>{request.email}</span>
+                        <small>{request.created_at ? new Date(request.created_at).toLocaleString() : ''}</small>
+                      </div>
+                      <span className={`approval-status ${request.approval_status}`}>{request.approval_status}</span>
+                      <div className="admin-request-actions">
+                        {request.approval_status === 'pending' && (
+                          <>
+                            <button type="button" disabled={adminRequestActionId === request.id} onClick={() => updateAdminRequest(request.id, 'approve')}>Approve</button>
+                            <button type="button" className="admin-delete-button" disabled={adminRequestActionId === request.id} onClick={() => updateAdminRequest(request.id, 'reject')}>Reject</button>
+                          </>
+                        )}
+                        {request.approval_status === 'approved' && (
+                          <button type="button" className="admin-delete-button" disabled={adminRequestActionId === request.id} onClick={() => updateAdminRequest(request.id, 'revoke')}>Revoke</button>
+                        )}
+                        {request.approval_status === 'rejected' && (
+                          <button type="button" disabled={adminRequestActionId === request.id} onClick={() => updateAdminRequest(request.id, 'approve')}>Approve</button>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : activeSection === 'admin-reports' && isAdmin ? (
           <div className="dashboard-content">
             <section className="dashboard-card campus-reports-panel">
               <span className="section-kicker">

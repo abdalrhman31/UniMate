@@ -1,3 +1,4 @@
+import { installSignup, passwordMatches } from './gmailSignup.js';
 import express from 'express';
 import multer from 'multer';
 import cors from 'cors';
@@ -8,6 +9,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { ImapFlow } from 'imapflow';
 import pool from './db.js';
+import nodemailer from 'nodemailer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +47,7 @@ const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const adminPasswordHash = process.env.ADMIN_PASSWORD_HASH || '';
 const adminSessionSecret = process.env.ADMIN_SESSION_SECRET || '';
 const appSessionSecret = process.env.APP_SESSION_SECRET || 'unimate_super_secret_session_key_32bytes_min';
+const effectiveAdminSessionSecret = adminSessionSecret || appSessionSecret;
 const outlookClientId = process.env.OUTLOOK_CLIENT_ID || '';
 const outlookClientSecret = process.env.OUTLOOK_CLIENT_SECRET || '';
 const outlookTenantId = process.env.OUTLOOK_TENANT_ID || '';
@@ -82,13 +85,14 @@ const verifyAdminPassword = (password) => {
   return secureEqual(passwordHash, expectedHash);
 };
 
-const signAdminToken = (email) => {
+const signAdminToken = (email, role) => {
   const payload = Buffer.from(JSON.stringify({
     email,
+    role: role || (email === adminEmail ? 'super_admin' : undefined),
     expiresAt: Date.now() + 8 * 60 * 60 * 1000,
   })).toString('base64url');
   const signature = crypto
-    .createHmac('sha256', adminSessionSecret)
+    .createHmac('sha256', effectiveAdminSessionSecret)
     .update(payload)
     .digest('base64url');
   return `${payload}.${signature}`;
@@ -107,7 +111,7 @@ const signAppToken = (userId, email) => {
   return `${payload}.${signature}`;
 };
 
-const requireUser = (req, res, next) => {
+const requireUser = async (req, res, next) => {
   if (appSessionSecret.length < 32) {
     return res.status(503).json({ error: 'Student sessions are not configured on the backend.' });
   }
@@ -131,7 +135,21 @@ const requireUser = (req, res, next) => {
       || session.expiresAt <= Date.now()) {
       return res.status(401).json({ error: 'Your student session is invalid or expired. Sign in again.' });
     }
-    req.student = { id: session.userId, email: session.email.toLowerCase() };
+    const email = session.email.toLowerCase();
+    const [rows] = await pool.query(
+      'SELECT id, email, role, account_status, suspension_reason FROM users WHERE id = ?',
+      [session.userId]
+    );
+    if (!rows.length || rows[0].email.toLowerCase() !== email || rows[0].role !== 'student') {
+      return res.status(401).json({ error: 'Your student session is invalid. Sign in again.' });
+    }
+    if (rows[0].account_status === 'suspended') {
+      return res.status(403).json({
+        error: 'Your account is suspended.',
+        reason: rows[0].suspension_reason || '',
+      });
+    }
+    req.student = { id: session.userId, email };
     return next();
   } catch (error) {
     console.error('Could not decode a student session.', error);
@@ -139,11 +157,7 @@ const requireUser = (req, res, next) => {
   }
 };
 
-const requireAdmin = (req, res, next) => {
-  if (!adminAuthConfigured) {
-    return res.status(503).json({ error: 'Admin authentication is not configured on the backend.' });
-  }
-
+const requireAdmin = async (req, res, next) => {
   const token = req.get('authorization')?.replace(/^Bearer\s+/i, '');
   const [payload, signature] = (token || '').split('.');
   if (!payload || !signature) {
@@ -151,7 +165,7 @@ const requireAdmin = (req, res, next) => {
   }
 
   const expectedSignature = crypto
-    .createHmac('sha256', adminSessionSecret)
+    .createHmac('sha256', effectiveAdminSessionSecret)
     .update(payload)
     .digest('base64url');
   if (!secureEqual(signature, expectedSignature)) {
@@ -160,15 +174,43 @@ const requireAdmin = (req, res, next) => {
 
   try {
     const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (session.email !== adminEmail || !Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) {
+    if (typeof session.email !== 'string' || !Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) {
       return res.status(401).json({ error: 'Admin session is invalid or expired. Sign in again.' });
     }
-    req.adminEmail = session.email;
+    const email = session.email.toLowerCase();
+    if (email === adminEmail) {
+      if (!adminAuthConfigured && session.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Super Admin access is not configured.' });
+      }
+      req.adminEmail = email;
+      req.adminRole = 'super_admin';
+      return next();
+    }
+    const [rows] = await pool.query(
+      'SELECT role, approval_status, email_verified FROM users WHERE email = ?',
+      [email]
+    );
+    if (!rows.length || !['admin', 'super_admin'].includes(rows[0].role)
+      || rows[0].approval_status !== 'approved' || Number(rows[0].email_verified) !== 1) {
+      return res.status(403).json({ error: 'Administrator access is not active.' });
+    }
+    req.adminEmail = email;
+    req.adminRole = rows[0].role;
+    if (req.adminRole === 'super_admin' && email !== adminEmail) {
+      return res.status(403).json({ error: 'Only the configured Super Admin is authorized.' });
+    }
     return next();
   } catch (error) {
     console.error('Could not decode an admin session.', error);
     return res.status(401).json({ error: 'Admin session is invalid or expired. Sign in again.' });
   }
+};
+
+const requireSuperAdmin = (req, res, next) => {
+  if (req.adminRole !== 'super_admin') {
+    return res.status(403).json({ error: 'Only the Super Admin can perform this action.' });
+  }
+  return next();
 };
 
 const getPositiveId = (value) => {
@@ -213,14 +255,27 @@ const validateDoctor = (body) => {
   };
 };
 
-const validateBuilding = (body) => ({
-  name: getRequiredText(body.name, 'Building name', 150),
-  code: getRequiredText(body.code, 'Building code', 80),
-  college: getRequiredText(body.college, 'School', 150),
-  location: getRequiredText(body.location, 'Location', 255),
-  details: getRequiredText(body.details, 'Details', 1000),
-  floors: getRequiredText(body.floors, 'Floors', 50),
-});
+const validateBuilding = (body) => {
+  const latitude = body.latitude === '' || body.latitude == null ? null : Number(body.latitude);
+  const longitude = body.longitude === '' || body.longitude == null ? null : Number(body.longitude);
+  if ((latitude != null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90))
+    || (longitude != null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180))) {
+    throw new Error('Building coordinates are invalid.');
+  }
+  return {
+    name: getRequiredText(body.name, 'Building name', 150),
+    code: getRequiredText(body.code, 'Building code', 80),
+    college: getOptionalText(body.college, 'School', 150) || 'Not Available',
+    location: getRequiredText(body.location, 'Location', 255),
+    details: getOptionalText(body.details, 'Details', 1000) || null,
+    floors: getOptionalText(body.floors, 'Floors', 50) || null,
+    category: getOptionalText(body.category, 'Category', 50) || null,
+    image_url: getOptionalText(body.image_url, 'Image URL', 500) || null,
+    latitude,
+    longitude,
+    source_url: getOptionalText(body.source_url, 'Source URL', 500) || null,
+  };
+};
 
 const validateNews = (body) => {
   return {
@@ -432,35 +487,7 @@ const syncOutlookConnection = async (connection) => {
 let isOutlookSyncRunning = false;
 const syncingOutlookUsers = new Set();
 
-// 1. REGISTER ROUTE (Create Account)
-app.post('/api/register', async (req, res) => {
-  const { full_name, email, password } = req.body;
-
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required.' });
-  }
-
-  try {
-    const [existing] = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
-    if (existing.length > 0) {
-      return res.status(409).json({ error: 'This email is already registered.' });
-    }
-
-    const [result] = await pool.query(
-      'INSERT INTO users (full_name, email, password) VALUES (?, ?, ?)',
-      [full_name || '', email, password]
-    );
-
-    res.status(201).json({
-      message: 'Account created and saved in MySQL successfully.',
-      userId: result.insertId,
-      appToken: signAppToken(result.insertId, email),
-    });
-  } catch (err) {
-    console.error('Registration query error:', err.message);
-    res.status(500).json({ error: 'Failed to save account in MySQL database.' });
-  }
-});
+installSignup(app, pool, signAppToken, adminEmail);
 
 // 2. LOGIN ROUTE (Sign In)
 app.post('/api/login', async (req, res) => {
@@ -471,10 +498,7 @@ app.post('/api/login', async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
-  if (email === adminEmail) {
-    if (!adminAuthConfigured) {
-      return res.status(503).json({ error: 'Admin authentication is not configured on the backend.' });
-    }
+  if (email === adminEmail && adminAuthConfigured) {
     const clientIp = req.ip;
     const failure = adminLoginFailures.get(clientIp);
     if (failure?.lockedUntil > Date.now()) {
@@ -491,10 +515,10 @@ app.post('/api/login', async (req, res) => {
     adminLoginFailures.delete(clientIp);
     return res.json({
       message: 'Admin sign-in successful',
-      role: 'admin',
-      adminToken: signAdminToken(email),
+      role: 'super_admin',
+      adminToken: signAdminToken(email, 'super_admin'),
       user: {
-        full_name: 'Administrator',
+        full_name: 'Super Administrator',
         email,
       },
     });
@@ -502,18 +526,47 @@ app.post('/api/login', async (req, res) => {
 
   try {
     const [rows] = await pool.query(
-      'SELECT * FROM users WHERE email = ? AND password = ?',
-      [email, password]
+      'SELECT * FROM users WHERE email = ?',
+      [email]
     );
 
-    if (rows.length === 0) {
+    if (!rows.length || !(await passwordMatches(password, rows[0].password))) {
       console.log('Login failed: Invalid email or password');
       return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    const role = rows[0].role || 'student';
+    if (role === 'student' && rows[0].account_status === 'suspended') {
+      return res.status(403).json({
+        error: 'Your account is suspended.',
+        reason: rows[0].suspension_reason || '',
+      });
+    }
+    if (role === 'admin' || role === 'super_admin') {
+      if (role === 'super_admin' && email !== adminEmail) {
+        return res.status(403).json({ error: 'Only the configured Super Admin is authorized.' });
+      }
+      if (rows[0].approval_status === 'pending') {
+        return res.status(403).json({ error: 'Your admin account is still pending approval.' });
+      }
+      if (rows[0].approval_status !== 'approved') {
+        return res.status(403).json({ error: 'Your administrator account is not active.' });
+      }
+      if (Number(rows[0].email_verified) !== 1) {
+        return res.status(403).json({ error: 'Verify your email before signing in.' });
+      }
+      return res.json({
+        message: 'Admin sign-in successful',
+        role,
+        adminToken: signAdminToken(email, role),
+        user: { id: rows[0].id, full_name: rows[0].full_name, email: rows[0].email },
+      });
     }
 
     console.log('Login success for user:', rows[0].full_name);
     res.json({
       message: 'Login successful',
+      role: 'student',
       user: {
         id: rows[0].id,
         full_name: rows[0].full_name,
@@ -528,7 +581,236 @@ app.post('/api/login', async (req, res) => {
 });
 
 app.get('/api/admin/session', requireAdmin, (req, res) => {
-  res.json({ role: 'admin', email: req.adminEmail });
+  res.json({ role: req.adminRole, email: req.adminEmail });
+});
+
+const sendRoleNotification = async (to, subject, text) => {
+  const user = process.env.GMAIL_USER?.trim();
+  const pass = process.env.GMAIL_APP_PASSWORD?.replace(/\s/g, '');
+  if (!user || !pass) return;
+  const mail = nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user, pass },
+  });
+  await mail.sendMail({ from: { name: 'UniMate', address: user }, to, subject, text });
+};
+
+app.get('/api/admin/requests', requireAdmin, requireSuperAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, full_name, email, approval_status, created_at, approved_at, approved_by
+       FROM users
+       WHERE role = 'admin'
+       ORDER BY created_at DESC, id DESC`
+    );
+    res.json({ requests: rows, pendingCount: rows.filter((row) => row.approval_status === 'pending').length });
+  } catch (error) {
+    console.error('Could not load admin requests:', error);
+    res.status(500).json({ error: 'Could not load admin requests.' });
+  }
+});
+
+app.post('/api/admin/requests/:id/:action', requireAdmin, requireSuperAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  const action = req.params.action;
+  if (!id || !['approve', 'reject', 'revoke'].includes(action)) return res.status(400).json({ error: 'Invalid request action.' });
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, full_name, email, role, approval_status FROM users WHERE id = ?',
+      [id]
+    );
+    if (!rows.length || rows[0].role !== 'admin') return res.status(404).json({ error: 'Admin request not found.' });
+
+    const status = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'revoked';
+    const [superRows] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [adminEmail]);
+    const approverId = superRows[0]?.id || null;
+    await pool.query(
+      'UPDATE users SET approval_status = ?, approved_at = ?, approved_by = ? WHERE id = ?',
+      [status, action === 'approve' ? new Date() : null, approverId, id]
+    );
+
+    if (action !== 'revoke') {
+      await sendRoleNotification(
+        rows[0].email,
+        `UniMate admin request ${action === 'approve' ? 'approved' : 'rejected'}`,
+        action === 'approve'
+          ? 'Your UniMate administrator request has been approved. You can now sign in to the administrator dashboard.'
+          : 'Your UniMate administrator request was rejected. You cannot access the administrator dashboard.'
+      ).catch((error) => console.error('Could not send admin decision email:', error));
+    }
+    res.json({ message: action === 'approve' ? 'Admin account approved.' : action === 'reject' ? 'Admin request rejected.' : 'Administrator access revoked.' });
+  } catch (error) {
+    console.error('Could not update admin request:', error);
+    res.status(500).json({ error: 'Could not update admin request.' });
+  }
+});
+
+const auditSuperAdminAction = async (affectedId, action, reason = null) => {
+  await pool.query(
+    `INSERT INTO super_admin_audit_log
+     (super_admin_identifier, affected_account_identifier, action, reason, created_at)
+     VALUES (?, ?, ?, ?, NOW())`,
+    [adminEmail, affectedId, action, reason]
+  );
+};
+
+app.get('/api/super-admin/students', requireAdmin, requireSuperAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, full_name, student_id, email, created_at, email_verified,
+              COALESCE(account_status, 'active') AS account_status,
+              suspended_at, suspension_reason, role
+       FROM users
+       WHERE role = 'student'
+       ORDER BY created_at DESC, id DESC`
+    );
+    const students = rows;
+    res.json({
+      students,
+      total: students.length,
+      active: students.filter((student) => (student.account_status || 'active') === 'active').length,
+      suspended: students.filter((student) => student.account_status === 'suspended').length,
+    });
+  } catch (error) {
+    console.error('Could not load students:', error);
+    res.status(500).json({ error: 'Could not load student accounts.' });
+  }
+});
+
+app.get('/api/super-admin/students/:id', requireAdmin, requireSuperAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid student ID.' });
+  try {
+    const [[student]] = await pool.query(
+      `SELECT id, full_name, student_id, email, created_at, email_verified,
+              COALESCE(account_status, 'active') AS account_status,
+              suspended_at, suspension_reason, role
+       FROM users WHERE id = ? AND role = 'student'`,
+      [id]
+    );
+    if (!student) return res.status(404).json({ error: 'Student account not found.' });
+
+    const [courses] = await pool.query('SELECT * FROM courses WHERE user_id = ?', [id]);
+    const [lostFound] = await pool.query('SELECT * FROM lost_found_items WHERE user_id = ?', [id]);
+    const [marketplace] = await pool.query('SELECT * FROM marketplace_listings WHERE user_id = ?', [id]);
+    const [reports] = await pool.query('SELECT * FROM campus_reports WHERE user_id = ?', [id]);
+    const [audit] = await pool.query(
+      `SELECT action, reason, created_at FROM super_admin_audit_log
+       WHERE affected_account_identifier = ? ORDER BY created_at DESC`,
+      [id]
+    );
+    res.json({ student, activity: { courses, lostFound, marketplace, reports }, audit });
+  } catch (error) {
+    console.error('Could not load student details:', error);
+    res.status(500).json({ error: 'Could not load student account details.' });
+  }
+});
+
+app.post('/api/super-admin/students/:id/suspend', requireAdmin, requireSuperAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid student ID.' });
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!reason) return res.status(400).json({ error: 'A suspension reason is required.' });
+  try {
+    const [rows] = await pool.query('SELECT id, email, role FROM users WHERE id = ?', [id]);
+    if (!rows.length || rows[0].role !== 'student') return res.status(404).json({ error: 'Student account not found.' });
+    await pool.query(
+      'UPDATE users SET account_status = ?, suspended_at = NOW(), suspension_reason = ? WHERE id = ?',
+      ['suspended', reason, id]
+    );
+    await auditSuperAdminAction(id, 'suspend', reason);
+    res.json({ message: 'Student account suspended.' });
+  } catch (error) {
+    console.error('Could not suspend student:', error);
+    res.status(500).json({ error: 'Could not suspend student account.' });
+  }
+});
+
+app.post('/api/super-admin/students/:id/reactivate', requireAdmin, requireSuperAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid student ID.' });
+  try {
+    const [rows] = await pool.query('SELECT id, role FROM users WHERE id = ?', [id]);
+    if (!rows.length || rows[0].role !== 'student') return res.status(404).json({ error: 'Student account not found.' });
+    await pool.query(
+      'UPDATE users SET account_status = ?, suspended_at = NULL, suspension_reason = NULL WHERE id = ?',
+      ['active', id]
+    );
+    await auditSuperAdminAction(id, 'reactivate');
+    res.json({ message: 'Student account reactivated.' });
+  } catch (error) {
+    console.error('Could not reactivate student:', error);
+    res.status(500).json({ error: 'Could not reactivate student account.' });
+  }
+});
+
+app.delete('/api/super-admin/students/:id', requireAdmin, requireSuperAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid student ID.' });
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const connection = await pool.getConnection();
+  const ownedFiles = [];
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      'SELECT id, email, role FROM users WHERE id = ? FOR UPDATE',
+      [id]
+    );
+    if (!rows.length || rows[0].role !== 'student') {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Student account not found.' });
+    }
+    if (rows[0].email.toLowerCase() !== email) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'The entered email does not match this student account.' });
+    }
+    for (const [table, column] of [
+      ['lost_found_items', 'image_path'],
+      ['marketplace_listings', 'photo_path'],
+      ['campus_reports', 'photo_path'],
+    ]) {
+      const [fileRows] = await connection.query(
+        `SELECT ${column} AS file_path FROM ${table} WHERE user_id = ? AND ${column} IS NOT NULL`,
+        [id]
+      ).catch(() => [[]]);
+      for (const fileRow of fileRows) {
+        if (fileRow.file_path) ownedFiles.push(fileRow.file_path);
+      }
+    }
+    await connection.query(
+      `INSERT INTO super_admin_audit_log
+       (super_admin_identifier, affected_account_identifier, action, reason, created_at)
+       VALUES (?, ?, 'delete', NULL, NOW())`,
+      [adminEmail, id]
+    );
+    await connection.query('DELETE FROM courses WHERE user_id = ?', [id]);
+    await connection.query('DELETE FROM lost_found_items WHERE user_id = ?', [id]);
+    await connection.query('DELETE FROM marketplace_listings WHERE user_id = ?', [id]);
+    await connection.query('DELETE FROM campus_reports WHERE user_id = ?', [id]);
+    await connection.query('DELETE FROM outlook_connections WHERE user_id = ?', [id]);
+    await connection.query('DELETE FROM outlook_ocean_states WHERE user_id = ?', [id]).catch(() => {});
+    await connection.query('DELETE FROM outlook_oauth_states WHERE user_id = ?', [id]).catch(() => {});
+    await connection.query('DELETE FROM outlook_login_handoffs WHERE user_id = ?', [id]).catch(() => {});
+    await connection.query('DELETE FROM email_news_drafts WHERE user_id = ?', [id]).catch(() => {});
+    await connection.query('DELETE FROM users WHERE id = ?', [id]);
+    await connection.commit();
+    for (const filePath of ownedFiles) {
+      if (typeof filePath !== 'string' || /^[a-z][a-z0-9+.-]*:/i.test(filePath)) continue;
+      const absolutePath = path.isAbsolute(filePath)
+        ? filePath
+        : path.join(__dirname, filePath.replace(/^[/\\]+/, '').replace(/\//g, path.sep));
+      fs.unlink(absolutePath, (error) => {
+        if (error && error.code !== 'ENOENT') console.error('Could not remove owned upload:', error);
+      });
+    }
+    res.json({ message: 'Student account and associated owned data deleted.' });
+  } catch (error) {
+    await connection.rollback();
+    console.error('Could not delete student:', error);
+    res.status(500).json({ error: 'Could not delete student account.' });
+  } finally {
+    connection.release();
+  }
 });
 
 // Mock database storage for Outlook fallback
@@ -997,7 +1279,16 @@ app.delete('/api/doctors/:id', requireAdmin, async (req, res) => {
 // CAMPUS BUILDINGS ROUTES
 app.get('/api/buildings', async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM campus_buildings ORDER BY id ASC');
+    const [rows] = await pool.query(
+      `SELECT b.*,
+              COALESCE(GROUP_CONCAT(DISTINCT d.name ORDER BY d.name SEPARATOR '||'), '') AS departments_text,
+              COALESCE(GROUP_CONCAT(DISTINCT f.name ORDER BY f.name SEPARATOR '||'), '') AS facilities_text
+       FROM campus_buildings b
+       LEFT JOIN campus_building_departments d ON d.building_id = b.id
+       LEFT JOIN campus_building_facilities f ON f.building_id = b.id
+       GROUP BY b.id
+       ORDER BY b.id ASC`
+    );
     res.json(rows);
   } catch (error) {
     console.error('Could not load campus buildings.', error);
@@ -1005,12 +1296,43 @@ app.get('/api/buildings', async (req, res) => {
   }
 });
 
+app.get('/api/buildings/:id', async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'A valid building ID is required.' });
+  try {
+    const [[building]] = await pool.query('SELECT * FROM campus_buildings WHERE id = ?', [id]);
+    if (!building) return res.status(404).json({ error: 'Building not found.' });
+    const [departments] = await pool.query(
+      'SELECT id, name, verified FROM campus_building_departments WHERE building_id = ? ORDER BY name',
+      [id]
+    );
+    const [facilities] = await pool.query(
+      'SELECT id, name, verified FROM campus_building_facilities WHERE building_id = ? ORDER BY name',
+      [id]
+    );
+    const code = String(building.code || '').trim().toUpperCase();
+    const [faculty] = await pool.query(
+      `SELECT * FROM doctors
+       WHERE UPPER(REPLACE(REPLACE(TRIM(office_room), ' ', ''), '-', ''))
+             LIKE CONCAT(?, '%')`,
+      [code]
+    );
+    res.json({ ...building, departments, facilities, faculty });
+  } catch (error) {
+    console.error('Could not load building details.', error);
+    res.status(500).json({ error: 'Could not load building details.' });
+  }
+});
+
 app.post('/api/buildings', requireAdmin, async (req, res) => {
   try {
     const building = validateBuilding(req.body);
     const [result] = await pool.query(
-      'INSERT INTO campus_buildings (name, code, college, location, details, floors) VALUES (?, ?, ?, ?, ?, ?)',
-      [building.name, building.code, building.college, building.location, building.details, building.floors],
+      `INSERT INTO campus_buildings
+       (name, code, college, location, details, floors, category, image_url, latitude, longitude, source_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [building.name, building.code, building.college, building.location, building.details, building.floors,
+       building.category, building.image_url, building.latitude, building.longitude, building.source_url],
     );
     res.status(201).json({ id: result.insertId, ...building });
   } catch (error) {
@@ -1028,8 +1350,12 @@ app.put('/api/buildings/:id', requireAdmin, async (req, res) => {
   try {
     const building = validateBuilding(req.body);
     const [result] = await pool.query(
-      'UPDATE campus_buildings SET name = ?, code = ?, college = ?, location = ?, details = ?, floors = ? WHERE id = ?',
-      [building.name, building.code, building.college, building.location, building.details, building.floors, id],
+      `UPDATE campus_buildings
+       SET name = ?, code = ?, college = ?, location = ?, details = ?, floors = ?,
+           category = ?, image_url = ?, latitude = ?, longitude = ?, source_url = ?
+       WHERE id = ?`,
+      [building.name, building.code, building.college, building.location, building.details, building.floors,
+       building.category, building.image_url, building.latitude, building.longitude, building.source_url, id],
     );
     if (!result.affectedRows) {
       const [existing] = await pool.query('SELECT id FROM campus_buildings WHERE id = ?', [id]);
@@ -1056,6 +1382,46 @@ app.delete('/api/buildings/:id', requireAdmin, async (req, res) => {
     console.error('Could not delete campus building.', error);
     res.status(500).json({ error: 'Could not delete campus building.' });
   }
+});
+
+app.post('/api/buildings/:id/departments', requireAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  const name = getOptionalText(req.body?.name, 'Department', 200);
+  if (!id || !name) return res.status(400).json({ error: 'A valid building and department name are required.' });
+  const [result] = await pool.query(
+    'INSERT INTO campus_building_departments (building_id, name, verified) VALUES (?, ?, ?)',
+    [id, name, req.body?.verified ? 1 : 0]
+  );
+  res.status(201).json({ id: result.insertId, building_id: id, name, verified: req.body?.verified ? 1 : 0 });
+});
+
+app.delete('/api/buildings/:buildingId/departments/:id', requireAdmin, async (req, res) => {
+  const buildingId = getPositiveId(req.params.buildingId);
+  const id = getPositiveId(req.params.id);
+  if (!buildingId || !id) return res.status(400).json({ error: 'A valid department ID is required.' });
+  const [result] = await pool.query('DELETE FROM campus_building_departments WHERE id = ? AND building_id = ?', [id, buildingId]);
+  if (!result.affectedRows) return res.status(404).json({ error: 'Department not found.' });
+  res.status(204).end();
+});
+
+app.post('/api/buildings/:id/facilities', requireAdmin, async (req, res) => {
+  const id = getPositiveId(req.params.id);
+  const name = getOptionalText(req.body?.name, 'Facility', 200);
+  if (!id || !name) return res.status(400).json({ error: 'A valid building and facility name are required.' });
+  const [result] = await pool.query(
+    'INSERT INTO campus_building_facilities (building_id, name, verified) VALUES (?, ?, ?)',
+    [id, name, req.body?.verified ? 1 : 0]
+  );
+  res.status(201).json({ id: result.insertId, building_id: id, name, verified: req.body?.verified ? 1 : 0 });
+});
+
+app.delete('/api/buildings/:buildingId/facilities/:id', requireAdmin, async (req, res) => {
+  const buildingId = getPositiveId(req.params.buildingId);
+  const id = getPositiveId(req.params.id);
+  if (!buildingId || !id) return res.status(400).json({ error: 'A valid facility ID is required.' });
+  const [result] = await pool.query('DELETE FROM campus_building_facilities WHERE id = ? AND building_id = ?', [id, buildingId]);
+  if (!result.affectedRows) return res.status(404).json({ error: 'Facility not found.' });
+  res.status(204).end();
 });
 
 // NEWS ROUTES
@@ -1312,7 +1678,13 @@ app.delete('/api/courses/:id', requireUser, async (req, res) => {
 // 5. LOST AND FOUND ROUTES
 app.get('/api/lost-found', async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM lost_found_items ORDER BY id DESC');
+    const [rows] = await pool.query(
+      `SELECT l.*
+       FROM lost_found_items l
+       JOIN users u ON u.id = l.user_id
+       WHERE COALESCE(u.account_status, 'active') = 'active'
+       ORDER BY l.id DESC`
+    );
     res.json(rows);
   } catch (err) {
     console.error('Lost & Found fetch error:', err.message);
@@ -2243,6 +2615,7 @@ app.get('/api/marketplace', requireUser, async (req, res) => {
       FROM marketplace_listings m
       JOIN users u ON m.user_id = u.id
       WHERE m.status = 'Available'
+        AND COALESCE(u.account_status, 'active') = 'active'
       ORDER BY m.created_at DESC, m.id DESC
       LIMIT 100
     `);
