@@ -1,3 +1,4 @@
+import BusTripsDashboard from './BusTripsDashboard';
 import EmailsTab from './EmailsTab';
 import ChatbotWidget from './ChatbotWidget';
 import MarketplaceTab from './MarketplaceTab';
@@ -5,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import universityLogo from './assets/gju-symbol.svg';
 import { supabase } from './supabase.js';
+import BusDriverControls from './BusDriverControls';
 
 export default function App() {
   const [mode, setMode] = useState('signin');
@@ -46,7 +48,7 @@ export default function App() {
     }
 
     let isMounted = true;
-    fetch('http://localhost:5000/api/outlook/complete', {
+    fetch('/api/outlook/complete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code: handoff }),
@@ -186,7 +188,7 @@ export default function App() {
       setIsSubmitting(true);
       setMessage('');
       try {
-        const res = await fetch('http://localhost:5000/api/register', {
+        const res = await fetch('/api/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -226,7 +228,7 @@ export default function App() {
       setIsSubmitting(true);
       setMessage('');
       try {
-        const res = await fetch('http://localhost:5000/api/login', {
+        const res = await fetch('/api/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -974,7 +976,7 @@ function StudentReportPhoto({ reportId, userToken }) {
     const loadPhoto = async () => {
       try {
         const response = await fetch(
-          `http://localhost:5000/api/reports/${reportId}/photo`,
+          `/api/reports/${reportId}/photo`,
           {
             headers: {
               Authorization: `Bearer ${userToken}`
@@ -1040,7 +1042,7 @@ function AdminReportPhoto({ reportId, adminToken }) {
     const loadPhoto = async () => {
       try {
         const response = await fetch(
-          `http://localhost:5000/api/admin/reports/${reportId}/photo`,
+          `/api/admin/reports/${reportId}/photo`,
           {
             headers: {
               Authorization: `Bearer ${adminToken}`
@@ -1119,7 +1121,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
 
   const saveCourseToBackend = async (course, isUpdate = false) => {
     const endpoint = isUpdate ? `/api/courses/${encodeURIComponent(course.id)}` : '/api/courses';
-    const response = await fetch(`http://localhost:5000${endpoint}`, {
+    const response = await fetch(`${endpoint}`, {
       method: isUpdate ? 'PUT' : 'POST',
       headers: {
         Authorization: `Bearer ${userToken}`,
@@ -1163,7 +1165,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
       if (!userToken || !studentId) return;
 
       try {
-        const response = await fetch('http://localhost:5000/api/courses', {
+        const response = await fetch('/api/courses', {
           headers: { Authorization: `Bearer ${userToken}` },
         });
         const data = await readCourseApiResponse(response);
@@ -1295,7 +1297,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const [liveFaculty, setLiveFaculty] = useState(facultyDirectory);
 
   useEffect(() => {
-    fetch('http://localhost:5000/api/doctors')
+    fetch('/api/doctors')
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => {
         if (!Array.isArray(data)) throw new Error('The faculty API returned an invalid response.');
@@ -1314,9 +1316,78 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const [newsLoaded, setNewsLoaded] = useState(false);
   const [liveBuildings, setLiveBuildings] = useState(campusBuildings);
   const [liveBuildingsLoaded, setLiveBuildingsLoaded] = useState(false);
-  const [selectedBusId, setSelectedBusId] = useState(demoBuses[0].id);
-  const selectedBus = demoBuses.find((bus) => bus.id === selectedBusId) || demoBuses[0];
-  const mapUrl = `https://maps.google.com/maps?q=${selectedBus.latitude},${selectedBus.longitude}&z=15&output=embed`;
+
+const [selectedBusId, setSelectedBusId] = useState(demoBuses[0].id);
+const [busLiveLocation, setBusLiveLocation] = useState(null);
+const [busLiveStatus, setBusLiveStatus] = useState('no-location');
+
+useEffect(() => {
+  if (!userToken) {
+    setBusLiveLocation(null);
+    setBusLiveStatus('no-location');
+    return;
+  }
+
+  let cancelled = false;
+
+  const loadBusLocation = async () => {
+    try {
+      const response = await fetch(
+        '/api/buses/route-one/location',
+        {
+          headers: {
+            Authorization: `Bearer ${userToken}`
+          }
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error('Could not fetch bus GPS.');
+      }
+
+      const data = await response.json();
+
+      if (!cancelled) {
+        setBusLiveLocation(data.location || null);
+        setBusLiveStatus(data.status || 'no-location');
+      }
+    } catch (error) {
+      if (!cancelled) {
+        setBusLiveStatus('unavailable');
+        setBusLiveLocation(null);
+      }
+    }
+  };
+
+  loadBusLocation();
+
+  const interval = setInterval(loadBusLocation, 5000);
+
+  return () => {
+    cancelled = true;
+    clearInterval(interval);
+  };
+}, [userToken]);
+
+const selectedBus =
+  demoBuses.find((bus) => bus.id === selectedBusId) || demoBuses[0];
+
+const hasReportedGps =
+  selectedBusId === 'route-one' &&
+  busLiveLocation !== null &&
+  ['live', 'stale', 'stopped'].includes(busLiveStatus);
+
+const mapLatitude = hasReportedGps
+  ? busLiveLocation.latitude
+  : selectedBus.latitude;
+
+const mapLongitude = hasReportedGps
+  ? busLiveLocation.longitude
+  : selectedBus.longitude;
+
+const mapUrl =
+  `https://maps.google.com/maps?q=${mapLatitude},${mapLongitude}&z=15&output=embed`;
+
 
   const [categoryFilter, setCategoryFilter] = useState('All items');
   const [foundItems, setFoundItems] = useState([]);
@@ -1324,7 +1395,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const foundDateInputRef = useRef(null);
 
   const fetchLostFoundFromBackend = useCallback(() => {
-    fetch('http://localhost:5000/api/lost-found')
+    fetch('/api/lost-found')
       .then((res) => {
         if (!res.ok) throw new Error(`Lost & Found API returned ${res.status}.`);
         return res.json();
@@ -1340,7 +1411,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
 
   useEffect(() => {
     fetchLostFoundFromBackend();
-    fetch('http://localhost:5000/api/buildings')
+    fetch('/api/buildings')
       .then((res) => {
         if (!res.ok) throw new Error(`Buildings API returned ${res.status}.`);
         return res.json();
@@ -1353,7 +1424,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
       .catch((error) => {
         console.error('Could not load campus buildings.', error);
       });
-    fetch('http://localhost:5000/api/news')
+    fetch('/api/news')
       .then((res) => {
         if (!res.ok) throw new Error(`News API returned ${res.status}.`);
         return res.json();
@@ -1373,7 +1444,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
       throw new Error('Admin access is required. Sign in again.');
     }
 
-    const response = await fetch(`http://localhost:5000/api${endpoint}`, {
+    const response = await fetch(`/api${endpoint}`, {
       method,
       headers: {
         Authorization: `Bearer ${adminToken}`,
@@ -1442,7 +1513,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
 
   const userRequest = useCallback(async (endpoint, method = 'GET', body) => {
     if (!userToken) throw new Error('Sign in with your student account to connect Outlook.');
-    const response = await fetch(`http://localhost:5000/api${endpoint}`, {
+    const response = await fetch(`/api${endpoint}`, {
       method,
       headers: {
         Authorization: `Bearer ${userToken}`,
@@ -1463,7 +1534,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   }
 
   // Send report details and photo
-  const response = await fetch('http://localhost:5000/api/reports', {
+  const response = await fetch('/api/reports', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${userToken}`
@@ -1813,7 +1884,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
   const removeSemesterCourse = async (course) => {
     if (userToken && /^\d+$/.test(course.id)) {
       try {
-        const response = await fetch(`http://localhost:5000/api/courses/${encodeURIComponent(course.id)}`, {
+        const response = await fetch(`/api/courses/${encodeURIComponent(course.id)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${userToken}` },
         });
@@ -1861,7 +1932,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
     try {
       const formData = new FormData();
       formData.append('photo', photo);
-      const response = await fetch('http://localhost:5000/api/courses/import-schedule', {
+      const response = await fetch('/api/courses/import-schedule', {
         method: 'POST',
         headers: { Authorization: `Bearer ${userToken}` },
         body: formData,
@@ -2084,7 +2155,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
     try {
       const response = editingFoundItem
         ? await adminRequest(`/lost-found/${editingFoundItem.id}`, 'PUT', payload)
-        : await fetch('http://localhost:5000/api/lost-found', {
+        : await fetch('/api/lost-found', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...payload, image_path: imagePreview || '' }),
@@ -3221,106 +3292,7 @@ function Dashboard({ studentName, studentId, isAdmin, adminToken, userToken, onS
             </div>
           </div>
         ) : activeSection === 'bus-tracker' ? (
-          <div className="dashboard-content bus-tracker-content">
-            <section className="bus-tracker-hero">
-              <div>
-                <span className="section-kicker">GET TO CAMPUS WITH EASE</span>
-                <h1>University Bus Tracker</h1>
-                <p>Choose a shuttle to see its last reported position and route stops.</p>
-              </div>
-              <span className="bus-hero-icon" aria-hidden="true">▣</span>
-            </section>
-
-            <p className="bus-demo-notice" role="note">
-              Demo preview: bus positions and arrival times are sample data, not live GPS. Live locations will appear here after the bus GPS devices are connected.
-            </p>
-
-            <div className="bus-tracker-layout">
-              <aside className="bus-route-panel">
-                <section className="dashboard-card bus-choice-card">
-                  <div className="section-heading">
-                    <div>
-                      <span className="section-kicker">CAMPUS SHUTTLES</span>
-                      <h2>Choose a bus</h2>
-                    </div>
-                    <span className="listing-count">{demoBuses.length}</span>
-                  </div>
-                  <div className="bus-choice-list">
-                    {demoBuses.map((bus) => (
-                      <button
-                        className={`bus-choice${selectedBusId === bus.id ? ' active' : ''}`}
-                        key={bus.id}
-                        type="button"
-                        aria-pressed={selectedBusId === bus.id}
-                        onClick={() => setSelectedBusId(bus.id)}
-                      >
-                        <span className="bus-choice-icon" aria-hidden="true">▣</span>
-                        <span className="bus-choice-copy">
-                          <strong>{bus.name}</strong>
-                          <span>{bus.route}</span>
-                        </span>
-                        <span className="bus-choice-arrival">{bus.arrival}</span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-
-                <section className="dashboard-card bus-stops-card">
-                  <div className="section-heading">
-                    <div>
-                      <span className="section-kicker">NEXT STOP · {selectedBus.arrival}</span>
-                      <h2>Route stops</h2>
-                    </div>
-                    <span className="bus-next-stop-icon" aria-hidden="true">⌖</span>
-                  </div>
-                  <p className="next-stop-name">{selectedBus.nextStop}</p>
-                  <div className="bus-stop-list">
-                    {selectedBus.stops.map((stop, index) => (
-                      <div className={`bus-stop${index === 1 ? ' next' : ''}`} key={stop.name}>
-                        <span className="bus-stop-line">
-                          <i className={index === 0 ? 'passed' : ''} />
-                        </span>
-                        <strong>{stop.name}</strong>
-                        <span>{stop.time}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="bus-last-updated">{selectedBus.lastUpdated}</p>
-                </section>
-              </aside>
-
-              <section className="bus-map-card" aria-label={`Map showing ${selectedBus.name}`}>
-                <div className="bus-map-heading">
-                  <div>
-                    <span className="section-kicker">SELECTED SHUTTLE</span>
-                    <h2>{selectedBus.name}</h2>
-                    <p>{selectedBus.route}</p>
-                  </div>
-                  <span className="bus-status"><i />{selectedBus.status}</span>
-                </div>
-                <div className="bus-map-frame">
-                  <iframe
-                    key={selectedBus.id}
-                    src={mapUrl}
-                    title={`Google Maps showing the sample location for ${selectedBus.name}`}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
-                <div className="map-coordinate-row">
-                  <span><strong>Sample coordinates</strong>{selectedBus.latitude.toFixed(4)}, {selectedBus.longitude.toFixed(4)}</span>
-                  <a
-                    href={`https://www.google.com/maps/search/?api=1&query=${selectedBus.latitude},${selectedBus.longitude}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open in Google Maps <span aria-hidden="true">↗</span>
-                  </a>
-                </div>
-              </section>
-            </div>
-            <p className="demo-notice">The map uses Google Maps. Sample bus data is temporary and resets when the app reloads; real-time tracking needs the university bus GPS feed.</p>
-          </div>
+          <BusTripsDashboard userToken={userToken} />
         ) : activeSection === 'emails' ? (
           /* تبويب الإيميل */
           <div className="dashboard-content">

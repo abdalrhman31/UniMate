@@ -41,7 +41,7 @@ let marketplaceItems = null;
 if (userToken) {
   try {
     const marketplaceResponse = await fetch(
-      'http://localhost:5000/api/marketplace',
+      '/api/marketplace',
       {
         headers: {
           Authorization: `Bearer ${userToken}`
@@ -153,7 +153,7 @@ if (isHelpQuestion && matchingFeature) {
 }
 
       // إرسال السؤال والسياق إلى السيرفر
-      const response = await fetch('http://localhost:5000/api/chat', {
+      const response = await fetch('/api/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

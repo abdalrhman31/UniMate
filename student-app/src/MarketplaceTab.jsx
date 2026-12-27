@@ -11,7 +11,7 @@ function MarketplaceItemPhoto({ listingId, userToken }) {
     const loadPhoto = async () => {
       try {
         const response = await fetch(
-          `http://localhost:5000/api/marketplace/${listingId}/photo`,
+          `/api/marketplace/${listingId}/photo`,
           {
             headers: {
               Authorization: `Bearer ${userToken}`
@@ -91,7 +91,7 @@ const [savingId, setSavingId] = useState(null);
 
       try {
         const response = await fetch(
-          `http://localhost:5000/api/marketplace${showMyListings ? '/mine' : ''}`,
+          `/api/marketplace${showMyListings ? '/mine' : ''}`,
           {
             headers: {
               Authorization: `Bearer ${userToken}`
@@ -219,7 +219,7 @@ style={{
 
       try {
         const response = await fetch(
-          'http://localhost:5000/api/marketplace',
+          '/api/marketplace',
           {
             method: 'POST',
             headers: {
@@ -245,7 +245,7 @@ if (photo instanceof File && photo.size > 0) {
   photoData.append('photo', photo);
 
   const photoResponse = await fetch(
-    `http://localhost:5000/api/marketplace/${result.listing_id}/photo`,
+    `/api/marketplace/${result.listing_id}/photo`,
     {
       method: 'POST',
       headers: {
@@ -697,7 +697,7 @@ return matchesSearch && matchesCategory && matchesStatus;
 
         try {
           const response = await fetch(
-            `http://localhost:5000/api/marketplace/${item.id}/status`,
+            `/api/marketplace/${item.id}/status`,
             {
               method: 'PUT',
               headers: {
@@ -784,7 +784,7 @@ return matchesSearch && matchesCategory && matchesStatus;
 
           try {
             const response = await fetch(
-              `http://localhost:5000/api/marketplace/${item.id}`,
+              `/api/marketplace/${item.id}`,
               {
                 method: 'PUT',
                 headers: {
@@ -931,7 +931,7 @@ style={{
 
       try {
         const response = await fetch(
-          `http://localhost:5000/api/marketplace/${item.id}`,
+          `/api/marketplace/${item.id}`,
           {
             method: 'DELETE',
             headers: {
