@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">UniMate</string>
+    <string name="title_activity_main">UniMate</string>
+    <string name="package_name">com.gju.unimate</string>
+    <string name="custom_url_scheme">com.gju.unimate</string>
+</resources>

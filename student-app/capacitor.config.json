@@ -1,0 +1,8 @@
+{
+  "appId": "com.gju.unimate",
+  "appName": "UniMate",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http"
+  }
+}
