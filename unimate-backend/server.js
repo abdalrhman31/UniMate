@@ -157,6 +157,768 @@ const requireUser = async (req, res, next) => {
   }
 };
 
+const testDriverEmail = (
+  process.env.BUS_TEST_DRIVER_EMAIL || ''
+).trim().toLowerCase();
+
+let testBusLocation = null;
+
+const requireBusDriver = (req, res, next) => {
+  if (!testDriverEmail ||
+      req.student.email !== testDriverEmail) {
+    return res.status(403).json({
+      error: 'You are not authorized to share a bus location.'
+    });
+  }
+
+  next();
+};
+
+// Check whether the signed-in user is the test driver
+app.get('/api/buses/driver-status', requireUser, (req, res) => {
+  res.json({
+    canShare: Boolean(testDriverEmail) &&
+      req.student.email === testDriverEmail
+  });
+});
+
+// Receive the phone's GPS position
+app.post(
+  '/api/buses/route-one/location',
+  requireUser,
+  requireBusDriver,
+  (req, res) => {
+    const { latitude, longitude } = req.body;
+
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      return res.status(400).json({
+        error: 'Invalid GPS coordinates.'
+      });
+    }
+
+    testBusLocation = {
+      busId: 'route-one',
+      latitude,
+      longitude,
+      updatedAt: Date.now(),
+      active: true
+    };
+
+    res.json({
+      success: true,
+      location: testBusLocation
+    });
+  }
+);
+
+// Let students read the latest bus position
+app.get(
+  '/api/buses/route-one/location',
+  requireUser,
+  (req, res) => {
+    if (!testBusLocation) {
+      return res.json({
+        location: null,
+        status: 'no-location'
+      });
+    }
+
+    const isLive =
+      testBusLocation.active &&
+      Date.now() - testBusLocation.updatedAt < 60000;
+
+    res.json({
+      location: testBusLocation,
+      status: isLive
+        ? 'live'
+        : testBusLocation.active
+          ? 'stale'
+          : 'stopped'
+    });
+  }
+);
+
+// Stop GPS sharing
+app.post(
+  '/api/buses/route-one/stop',
+  requireUser,
+  requireBusDriver,
+  (req, res) => {
+    if (testBusLocation) {
+      testBusLocation.active = false;
+    }
+
+    res.json({
+      success: true,
+      status: 'stopped'
+    });
+  }
+);
+
+
+/* BUS TRACKER - ROUTES AND TRIPS */
+
+// Get all available bus routes
+app.get('/api/bus/routes', requireUser, async (req, res) => {
+  try {
+    const [routes] = await pool.query(`
+      SELECT id, route_name, region
+      FROM bus_routes
+      WHERE is_active = 1
+      ORDER BY region, route_name
+    `);
+
+    res.json(routes);
+  } catch (error) {
+    console.error('Bus routes error:', error);
+    res.status(500).json({
+      error: 'Could not load bus routes.'
+    });
+  }
+});
+
+// Get scheduled and active bus trips
+app.get('/api/bus/trips', requireUser, async (req, res) => {
+  try {
+    const [trips] = await pool.query(`
+      SELECT
+        t.id,
+        t.bus_number,
+        t.direction,
+        t.scheduled_at,
+        t.status,
+        t.latitude,
+        t.longitude,
+        t.location_updated_at,
+        r.route_name,
+        r.region
+      FROM bus_trips t
+      JOIN bus_routes r ON t.route_id = r.id
+      
+WHERE t.status IN ('scheduled', 'live')
+  AND r.is_active = 1
+
+      ORDER BY t.scheduled_at
+    `);
+
+    res.json(trips);
+  } catch (error) {
+    console.error('Bus trips error:', error);
+    res.status(500).json({
+      error: 'Could not load bus trips.'
+    });
+  }
+});
+
+app.get('/api/bus/driver-access', requireUser, async (req, res) => {
+
+ try {
+    const [drivers] = await pool.query(
+      `SELECT id
+       FROM bus_drivers
+       WHERE email = ? AND is_active = 1
+       LIMIT 1`,
+      [req.student.email]
+    );
+
+    res.json({
+      canDrive: drivers.length > 0
+    });
+  } catch (error) {
+    console.error('Driver access error:', error);
+
+    res.status(500).json({
+      error: 'Could not check driver access.'
+    });
+  }
+});
+
+ // Add a bus route (authorized drivers only)
+app.post('/api/bus/routes', requireUser, async (req, res) => {
+  const routeName = typeof req.body?.routeName === 'string'
+    ? req.body.routeName.trim()
+    : '';
+
+  const region = typeof req.body?.region === 'string'
+    ? req.body.region.trim()
+    : '';
+
+  if (
+    routeName.length < 2 ||
+    routeName.length > 100 ||
+    region.length < 2 ||
+    region.length > 60
+  ) {
+    return res.status(400).json({
+      error: 'Enter a valid route name and region.'
+    });
+  }
+
+  try {
+    // Check driver permission
+    const [drivers] = await pool.query(
+      `SELECT id
+       FROM bus_drivers
+       WHERE email = ? AND is_active = 1
+       LIMIT 1`,
+      [req.student.email]
+    );
+
+    if (drivers.length === 0) {
+      return res.status(403).json({
+        error: 'Only authorized bus drivers can add routes.'
+      });
+    }
+
+    // Prevent duplicate route names
+    const [existing] = await pool.query(
+      `SELECT id
+       FROM bus_routes
+       WHERE LOWER(route_name) = LOWER(?)
+       LIMIT 1`,
+      [routeName]
+    );
+
+    if (existing.length > 0) {
+      return res.status(409).json({
+        error: 'This route already exists.'
+      });
+    }
+
+    // Save new route in MySQL
+    const [result] = await pool.query(
+      `INSERT INTO bus_routes
+       (route_name, region, is_active)
+       VALUES (?, ?, 1)`,
+      [routeName, region]
+    );
+
+    return res.status(201).json({
+      success: true,
+      route: {
+        id: result.insertId,
+        route_name: routeName,
+        region
+      },
+      message: 'Bus route added successfully.'
+    });
+
+  } catch (error) {
+    console.error('Add bus route error:', error);
+
+    return res.status(500).json({
+      error: 'Could not add bus route.'
+    });
+  }
+});
+
+// BUS TIMETABLE API
+
+const busTimeIsValid = (value) =>
+  typeof value === 'string' &&
+  /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+// Check driver permission before editing schedules
+const requireTimetableEditor = async (req, res, next) => {
+  try {
+    const [drivers] = await pool.query(
+      `SELECT id FROM bus_drivers
+       WHERE email = ? AND is_active = 1 LIMIT 1`,
+      [req.student.email]
+    );
+
+    if (drivers.length === 0) {
+      return res.status(403).json({
+        error: 'Only authorized bus drivers can edit timetables.'
+      });
+    }
+
+    req.busDriverId = drivers[0].id;
+    return next();
+
+  } catch (error) {
+    console.error('Timetable permissions error:', error);
+
+    return res.status(500).json({
+      error: 'Could not check permissions.'
+    });
+  }
+};
+
+// Students can view the timetable for a bus line
+app.get('/api/bus/timetable', requireUser, async (req, res) => {
+  const routeId = Number(req.query.routeId);
+
+  if (!Number.isSafeInteger(routeId) || routeId < 1) {
+    return res.status(400).json({
+      error: 'A valid routeId is required.'
+    });
+  }
+
+  try {
+    const [rows] = await pool.query(
+      `SELECT
+         e.id,
+         e.route_id,
+         r.route_name,
+         e.direction,
+         e.service_days,
+         e.run_label,
+         e.stop_order,
+         e.stop_name,
+         TIME_FORMAT(e.scheduled_time, '%H:%i') AS scheduled_time,
+         TIME_FORMAT(e.updated_time, '%H:%i') AS updated_time,
+         e.change_note,
+         e.changed_at
+       FROM bus_timetable_entries e
+       JOIN bus_routes r
+         ON r.id = e.route_id AND r.is_active = 1
+       WHERE e.route_id = ?
+       ORDER BY
+         e.direction,
+         e.service_days,
+         e.run_label,
+         e.stop_order`,
+      [routeId]
+    );
+
+    return res.json(rows);
+
+  } catch (error) {
+    console.error('Read bus timetable error:', error);
+
+    return res.status(500).json({
+      error: 'Could not load timetable.'
+    });
+  }
+});
+
+// Drivers can add stops and scheduled times
+app.post(
+  '/api/bus/timetable',
+  requireUser,
+  requireTimetableEditor,
+  async (req, res) => {
+    const routeId = Number(req.body?.routeId);
+    const direction = req.body?.direction;
+
+    const serviceDays = String(
+      req.body?.serviceDays || ''
+    ).trim();
+
+    const runLabel = String(
+      req.body?.runLabel || ''
+    ).trim();
+
+    const stopOrder = Number(req.body?.stopOrder);
+
+    const stopName = String(
+      req.body?.stopName || ''
+    ).trim();
+
+    const scheduledTime = req.body?.scheduledTime;
+
+    if (
+      !Number.isSafeInteger(routeId) ||
+      routeId < 1 ||
+      !['to_campus', 'from_campus'].includes(direction) ||
+      !serviceDays ||
+      serviceDays.length > 60 ||
+      !runLabel ||
+      runLabel.length > 60 ||
+      !Number.isSafeInteger(stopOrder) ||
+      stopOrder < 1 ||
+      stopOrder > 100 ||
+      !stopName ||
+      stopName.length > 120 ||
+      !busTimeIsValid(scheduledTime)
+    ) {
+      return res.status(400).json({
+        error: 'Check the timetable fields and HH:MM time.'
+      });
+    }
+
+    try {
+      const [existingRoute] = await pool.query(
+        `SELECT id
+         FROM bus_routes
+         WHERE id = ? AND is_active = 1`,
+        [routeId]
+      );
+
+      if (existingRoute.length === 0) {
+        return res.status(404).json({
+          error: 'Bus route not found.'
+        });
+      }
+
+      const [result] = await pool.query(
+        `INSERT INTO bus_timetable_entries
+         (
+           route_id,
+           direction,
+           service_days,
+           run_label,
+           stop_order,
+           stop_name,
+           scheduled_time,
+           edited_by_driver_id
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          routeId,
+          direction,
+          serviceDays,
+          runLabel,
+          stopOrder,
+          stopName,
+          scheduledTime,
+          req.busDriverId
+        ]
+      );
+
+      return res.status(201).json({
+        success: true,
+        id: result.insertId,
+        message: 'Scheduled stop added successfully.'
+      });
+
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({
+          error: 'This stop position already exists for this schedule.'
+        });
+      }
+
+      console.error('Add timetable entry error:', error);
+
+      return res.status(500).json({
+        error: 'Could not add scheduled stop.'
+      });
+    }
+  }
+);
+
+// Drivers can update a scheduled time
+app.put(
+  '/api/bus/timetable/:id',
+  requireUser,
+  requireTimetableEditor,
+  async (req, res) => {
+    const id = Number(req.params.id);
+    const updatedTime = req.body?.updatedTime;
+
+    const changeNote =
+      typeof req.body?.changeNote === 'string'
+        ? req.body.changeNote.trim()
+        : '';
+
+    if (
+      !Number.isSafeInteger(id) ||
+      id < 1 ||
+      !busTimeIsValid(updatedTime) ||
+      changeNote.length > 250
+    ) {
+      return res.status(400).json({
+        error: 'Enter a valid HH:MM time and note.'
+      });
+    }
+
+    try {
+      const [result] = await pool.query(
+        `UPDATE bus_timetable_entries e
+         JOIN bus_routes r
+           ON r.id = e.route_id AND r.is_active = 1
+         SET
+           e.updated_time = ?,
+           e.change_note = ?,
+           e.changed_at = NOW(),
+           e.edited_by_driver_id = ?
+         WHERE e.id = ?`,
+        [
+          updatedTime,
+          changeNote || null,
+          req.busDriverId,
+          id
+        ]
+      );
+
+      if (!result.affectedRows) {
+        return res.status(404).json({
+          error: 'Scheduled stop not found.'
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: 'Schedule updated.'
+      });
+
+    } catch (error) {
+      console.error('Update timetable error:', error);
+
+      return res.status(500).json({
+        error: 'Could not update scheduled time.'
+      });
+    }
+  }
+);
+
+app.post('/api/bus/trips/start', requireUser, async (req, res) => {
+  const routeId = Number(req.body?.routeId);
+  const direction = req.body?.direction;
+  const busNumber = typeof req.body?.busNumber === 'string'
+    ? req.body.busNumber.trim()
+    : '';
+
+  if (
+    !Number.isSafeInteger(routeId) ||
+    routeId < 1 ||
+    !['to_campus', 'from_campus'].includes(direction) ||
+    !busNumber ||
+    busNumber.length > 30
+  ) {
+    return res.status(400).json({
+      error: 'Choose a valid route, direction and bus number.'
+    });
+  }
+
+  let connection;
+
+  try {
+    connection = await pool.getConnection();
+
+    // Serialize trip starts to prevent conflicting assignments.
+    const [locks] = await connection.query(
+      "SELECT GET_LOCK('unimate_start_trip', 5) AS acquired"
+    );
+
+    if (locks[0].acquired !== 1) {
+      return res.status(503).json({
+        error: 'Please try starting the trip again.'
+      });
+    }
+
+    const [drivers] = await connection.query(
+      `SELECT id FROM bus_drivers
+       WHERE email = ? AND is_active = 1`,
+      [req.student.email]
+    );
+
+    if (drivers.length === 0) {
+      return res.status(403).json({
+        error: 'You are not an authorized bus driver.'
+      });
+    }
+
+    const driverId = drivers[0].id;
+
+    const [routes] = await connection.query(
+      `SELECT id FROM bus_routes
+       WHERE id = ? AND is_active = 1`,
+      [routeId]
+    );
+
+    if (routes.length === 0) {
+      return res.status(404).json({
+        error: 'Route not found.'
+      });
+    }
+
+    const [activeTrips] = await connection.query(
+      `SELECT id FROM bus_trips
+       WHERE status = 'live'
+       AND (driver_id = ? OR bus_number = ?)
+       LIMIT 1`,
+      [driverId, busNumber]
+    );
+
+    if (activeTrips.length > 0) {
+      return res.status(409).json({
+        error: 'This driver or bus already has an active trip.'
+      });
+    }
+
+    const [result] = await connection.query(
+      `INSERT INTO bus_trips
+       (route_id, driver_id, bus_number, direction,
+        scheduled_at, status, started_at)
+       VALUES (?, ?, ?, ?, NOW(), 'live', NOW())`,
+      [routeId, driverId, busNumber, direction]
+    );
+
+    res.status(201).json({
+      success: true,
+      tripId: result.insertId,
+      message: 'Trip started successfully.'
+    });
+
+  } catch (error) {
+    console.error('Start bus trip error:', error);
+
+    res.status(500).json({
+      error: 'Could not start the trip.'
+    });
+  } finally {
+    if (connection) {
+      try {
+        await connection.query(
+          "SELECT RELEASE_LOCK('unimate_start_trip')"
+        );
+      } finally {
+        connection.release();
+      }
+    }
+  }
+});
+
+/* LIVE GPS FOR INDIVIDUAL BUS TRIPS */
+
+const getValidTripId = (value) => {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+// Recover the driver's current trip after refreshing the page
+app.get('/api/bus/my-active-trip', requireUser, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT t.id, t.bus_number, t.direction,
+              t.route_id, r.route_name, r.region
+       FROM bus_trips t
+       JOIN bus_drivers d ON d.id = t.driver_id
+       JOIN bus_routes r ON r.id = t.route_id
+       WHERE d.email = ?
+         AND d.is_active = 1
+         AND t.status = 'live'
+       ORDER BY t.started_at DESC
+       LIMIT 1`,
+      [req.student.email]
+    );
+
+    res.json({ trip: rows[0] || null });
+  } catch (error) {
+    console.error('Active trip error:', error);
+    res.status(500).json({ error: 'Could not load active trip.' });
+  }
+});
+
+// Driver sends GPS coordinates for the active trip
+app.post(
+  '/api/bus/trips/:tripId/location',
+  requireUser,
+  async (req, res) => {
+    const tripId = getValidTripId(req.params.tripId);
+    const { latitude, longitude } = req.body || {};
+
+    if (
+      !tripId ||
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      return res.status(400).json({
+        error: 'Invalid trip ID or GPS coordinates.'
+      });
+    }
+
+    try {
+      const [result] = await pool.query(
+        `UPDATE bus_trips t
+         JOIN bus_drivers d ON d.id = t.driver_id
+         SET t.latitude = ?,
+             t.longitude = ?,
+             t.location_updated_at = NOW()
+         WHERE t.id = ?
+           AND t.status = 'live'
+           AND d.email = ?
+           AND d.is_active = 1`,
+        [latitude, longitude, tripId, req.student.email]
+      );
+
+      if (result.affectedRows === 0) {
+        return res.status(403).json({
+          error: 'You cannot update this trip.'
+        });
+      }
+
+      res.json({
+        success: true,
+        message: 'GPS updated.'
+      });
+    } catch (error) {
+      console.error('Trip GPS error:', error);
+      res.status(500).json({
+        error: 'Could not update GPS.'
+      });
+    }
+  }
+);
+
+// Driver ends their trip
+app.post(
+  '/api/bus/trips/:tripId/end',
+  requireUser,
+  async (req, res) => {
+    const tripId = getValidTripId(req.params.tripId);
+
+    if (!tripId) {
+      return res.status(400).json({
+        error: 'Invalid trip ID.'
+      });
+    }
+
+    try {
+      const [result] = await pool.query(
+        `UPDATE bus_trips t
+         JOIN bus_drivers d ON d.id = t.driver_id
+         SET t.status = 'finished',
+             t.ended_at = NOW()
+         WHERE t.id = ?
+           AND t.status = 'live'
+           AND d.email = ?
+           AND d.is_active = 1`,
+        [tripId, req.student.email]
+      );
+
+      if (result.affectedRows === 0) {
+        return res.status(403).json({
+          error: 'You cannot end this trip.'
+        });
+      }
+
+      res.json({
+        success: true,
+        message: 'Trip finished successfully.'
+      });
+    } catch (error) {
+      console.error('End trip error:', error);
+      res.status(500).json({
+        error: 'Could not end the trip.'
+      });
+    }
+  }
+);
+
+const requireAdmin = (req, res, next) => {
+  if (!adminAuthConfigured) {
+    return res.status(503).json({ error: 'Admin authentication is not configured on the backend.' });
+  }
+
 const requireAdmin = async (req, res, next) => {
   const token = req.get('authorization')?.replace(/^Bearer\s+/i, '');
   const [payload, signature] = (token || '').split('.');
