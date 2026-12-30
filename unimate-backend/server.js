@@ -28,7 +28,7 @@ const app = express();
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-UniMate-Redacted']
 }));
 
 app.use(express.json({ limit: '10mb' }));
@@ -278,7 +278,7 @@ app.get('/api/bus/routes', requireUser, async (req, res) => {
     `);
 
     res.json(routes);
-  } catch (error) {
+     } catch (error) {
     console.error('Bus routes error:', error);
     res.status(500).json({
       error: 'Could not load bus routes.'
@@ -914,10 +914,7 @@ app.post(
   }
 );
 
-const requireAdmin = (req, res, next) => {
-  if (!adminAuthConfigured) {
-    return res.status(503).json({ error: 'Admin authentication is not configured on the backend.' });
-  }
+
 
 const requireAdmin = async (req, res, next) => {
   const token = req.get('authorization')?.replace(/^Bearer\s+/i, '');
@@ -946,10 +943,11 @@ const requireAdmin = async (req, res, next) => {
       }
       req.adminEmail = email;
       req.adminRole = 'super_admin';
+      req.adminId = null;
       return next();
     }
     const [rows] = await pool.query(
-      'SELECT role, approval_status, email_verified FROM users WHERE email = ?',
+      'SELECT id, role, approval_status, email_verified FROM users WHERE email = ?',
       [email]
     );
     if (!rows.length || !['admin', 'super_admin'].includes(rows[0].role)
@@ -958,6 +956,7 @@ const requireAdmin = async (req, res, next) => {
     }
     req.adminEmail = email;
     req.adminRole = rows[0].role;
+    req.adminId = rows[0].id;
     if (req.adminRole === 'super_admin' && email !== adminEmail) {
       return res.status(403).json({ error: 'Only the configured Super Admin is authorized.' });
     }
@@ -4104,8 +4103,969 @@ app.put('/api/admin/reports/:id', requireAdmin, async (req, res) => {
 });
 // 7. START SERVER
 const PORT = Number(process.env.PORT) || 5000;
+// ========================================
+// DIGITAL STUDENT ID
+// ========================================
+
+const studentIdsFolder = path.join(__dirname, 'uploads', 'student-ids');
+fs.mkdirSync(studentIdsFolder, { recursive: true });
+
+const uploadStudentId = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Only JPG, JPEG, PNG, and WebP images are allowed.'));
+    }
+    callback(null, true);
+  },
+});
+
+const getValidatedStudentIdExtension = (file) => {
+  if (!Buffer.isBuffer(file?.buffer) || file.buffer.length === 0) {
+    throw new Error('The uploaded student ID is invalid.');
+  }
+  const buffer = file.buffer;
+  if (file.mimetype === 'image/jpeg'
+    && buffer.length >= 3
+    && buffer[0] === 0xff
+    && buffer[1] === 0xd8
+    && buffer[2] === 0xff) {
+    return { extension: '.jpg', mimeType: 'image/jpeg' };
+  }
+  if (file.mimetype === 'image/png'
+    && buffer.length >= 8
+    && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+    return { extension: '.png', mimeType: 'image/png' };
+  }
+  if (file.mimetype === 'image/webp'
+    && buffer.length >= 12
+    && buffer.toString('ascii', 0, 4) === 'RIFF'
+    && buffer.toString('ascii', 8, 12) === 'WEBP') {
+    return { extension: '.webp', mimeType: 'image/webp' };
+  }
+  throw new Error('The actual file content is not a valid JPG, PNG, or WebP image.');
+};
+
+const uploadStudentIdScan = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Only JPG, JPEG, PNG, and WebP images are allowed.'));
+    }
+    callback(null, true);
+  },
+});
+
+const sleepStudentIdRetry = (milliseconds) => new Promise((resolve) => {
+  setTimeout(resolve, milliseconds);
+});
+
+const getStudentIdRetryDelay = (error, attempt) => {
+  const retryAfter = error?.headers?.get?.('retry-after')
+    || error?.headers?.['retry-after']
+    || error?.retryAfter
+    || error?.details?.retryDelay;
+  if (typeof retryAfter === 'string') {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  }
+  if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter >= 0) {
+    return retryAfter * 1000;
+  }
+  const baseDelay = 2000 * (2 ** attempt);
+  const jitter = Math.floor(Math.random() * 500);
+  return baseDelay + jitter;
+};
+
+const isTemporaryStudentIdAiError = (error) => {
+  const status = error?.status || error?.code || error?.response?.status;
+  const message = `${error?.message || ''} ${error?.statusText || ''}`;
+  return status === 503
+    || status === 'UNAVAILABLE'
+    || /\b503\b|UNAVAILABLE/i.test(message);
+};
+
+const generateStudentIdWithRetry = async (contents) => {
+  let lastError = null;
+  for (let attempt = 0; attempt <= 3; attempt += 1) {
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        config: { responseMimeType: 'application/json' },
+        contents,
+      });
+    } catch (error) {
+      lastError = error;
+      if (!isTemporaryStudentIdAiError(error) || attempt === 3) throw error;
+      const delay = getStudentIdRetryDelay(error, attempt);
+      await sleepStudentIdRetry(delay);
+    }
+  }
+  throw lastError;
+};
+
+app.post('/api/student-id/extract', requireUser, (req, res, next) => {
+  uploadStudentIdScan.single('scan')(req, res, (error) => {
+    if (error) {
+      return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
+        error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller.' : error.message,
+      });
+    }
+    next();
+  });
+}, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Please provide a locally redacted student ID image.' });
+  if (req.get('x-unimate-redacted') !== '1') {
+    return res.status(400).json({ error: 'The image must be locally redacted before student ID extraction.' });
+  }
+  if (!ai) return res.status(503).json({ error: 'Automatic student ID extraction is unavailable because Gemini is not configured.' });
+
+  try {
+    getValidatedStudentIdExtension(req.file);
+    const response = await generateStudentIdWithRetry([
+        {
+          inlineData: {
+            mimeType: req.file.mimetype,
+            data: req.file.buffer.toString('base64'),
+          },
+        },
+        {
+          text: `This image contains only a locally cropped physical GJU student ID and must not contain a wallet or bank card.
+Extract the following fields exactly as printed:
+- fullName
+- fullName must include every first, middle, and family-name character exactly as printed.
+  Read the complete bottom name region from left to right. Do not stop before the final surname letters.
+- studentNumber (the university student number only; never use a bank card number)
+- school (the exact school or faculty name or abbreviation printed on the card)
+- major
+- portraitBoundingBox (only the rectangular bounds of the student's individual printed portrait)
+
+Return portraitBoundingBox as normalized coordinates in a 0-1000 coordinate system:
+{"x":number,"y":number,"width":number,"height":number}.
+The portrait box must contain the face and shoulder area only. Never return the whole card,
+text, university logo, wallet, or background. The x coordinate starts at the left of the card,
+and y starts at the top.
+Do not invent missing fields or guess from examples. Use an empty string for unreadable text fields.
+Return only a valid JSON object with exactly these keys.`,
+        },
+    ]);
+
+    const responseText = response?.text?.trim();
+    if (!responseText) return res.status(422).json({ error: 'The student ID information could not be extracted.' });
+    const jsonText = responseText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      return res.status(502).json({ error: 'The extraction reader returned unreadable JSON. Please try a clearer card image.' });
+    }
+
+    const cleanText = (value, maxLength) => typeof value === 'string' && value.trim()
+      ? value.trim().slice(0, maxLength)
+      : '';
+    const box = parsed.portraitBoundingBox;
+    let normalizedBox = null;
+    if (box && typeof box === 'object') {
+      let x = typeof box.x === 'number' ? box.x : null;
+      let y = typeof box.y === 'number' ? box.y : null;
+      let width = typeof box.width === 'number' ? box.width : null;
+      let height = typeof box.height === 'number' ? box.height : null;
+
+      if ([x, y, width, height].every((value) => value !== null)) {
+        if (Math.max(x, y, width, height) <= 1) {
+          x *= 1000;
+          y *= 1000;
+          width *= 1000;
+          height *= 1000;
+        } else if (Math.max(x, y, x + width, y + height) > 1000) {
+          const scaleX = 1000 / 1000;
+          const scaleY = 1000 / 1000;
+          x *= scaleX;
+          y *= scaleY;
+          width *= scaleX;
+          height *= scaleY;
+        }
+      } else if (typeof box.xmin === 'number'
+        && typeof box.ymin === 'number'
+        && typeof box.xmax === 'number'
+        && typeof box.ymax === 'number') {
+        x = box.xmin;
+        y = box.ymin;
+        const xmax = box.xmax;
+        const ymax = box.ymax;
+        if (Math.max(x, y, xmax, ymax) <= 1) {
+          x *= 1000;
+          y *= 1000;
+          width = (xmax - box.xmin) * 1000;
+          height = (ymax - box.ymin) * 1000;
+        } else {
+          width = xmax - x;
+          height = ymax - y;
+        }
+      }
+
+      if ([x, y, width, height].every((value) =>
+        typeof value === 'number'
+        && Number.isFinite(value)
+        && value >= 0)
+        && width > 0
+        && height > 0
+        && x + width <= 1000
+        && y + height <= 1000) {
+        normalizedBox = { x, y, width, height };
+      }
+    }
+    return res.json({
+      fullName: typeof parsed.fullName === 'string' ? parsed.fullName.trim() : '',
+      studentNumber: cleanText(parsed.studentNumber, 50),
+      school: cleanText(parsed.school, 150),
+      major: cleanText(parsed.major, 150),
+      portraitBoundingBox: normalizedBox,
+    });
+  } catch (error) {
+    console.error('Could not extract Digital Student ID information:', error);
+    if (isTemporaryStudentIdAiError(error)) {
+      return res.status(503).json({
+        error: 'AI service is temporarily busy. Retrying automatically...',
+        retryable: true,
+      });
+    }
+    return res.status(502).json({ error: error?.message || 'Could not extract the student ID. Please rescan or enter the details manually.' });
+  }
+});
+
+const saveStudentIdUpload = async (req, res) => {
+  let newPhotoPath = null;
+  let oldPhotoPath = null;
+  try {
+    const studentNumber = String(req.body?.studentNumber || '').trim();
+    const fullName = String(req.body?.fullName || '').trim();
+    const school = String(req.body?.school || '').trim();
+    const major = String(req.body?.major || '').trim();
+    if (!studentNumber || !fullName || !school || !major) {
+      return res.status(400).json({ error: 'Student number, full name, school, and major are required.' });
+    }
+    if (studentNumber.length > 50 || fullName.length > 150 || school.length > 150 || major.length > 150) {
+      return res.status(400).json({ error: 'One or more student ID fields is too long.' });
+    }
+    if (!req.file) {
+      const [existing] = await pool.query(
+        'SELECT portrait_path FROM student_ids WHERE user_id = ?',
+        [req.student.id],
+      );
+      if (!existing.length || !existing[0].portrait_path) {
+        return res.status(404).json({ error: 'Create a Digital Student ID before editing its details.' });
+      }
+      await pool.query(
+        `UPDATE student_ids
+         SET student_number = ?, full_name = ?, school = ?, major = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = ?`,
+        [studentNumber, fullName, school, major, req.student.id],
+      );
+      return res.json({ message: 'Digital Student ID details updated.', hasId: true });
+    }
+    const validated = getValidatedStudentIdExtension(req.file);
+    newPhotoPath = `${crypto.randomUUID()}${validated.extension}`;
+    const newFullPath = path.join(studentIdsFolder, newPhotoPath);
+    await fs.promises.writeFile(newFullPath, req.file.buffer, { flag: 'wx' });
+
+    const [existing] = await pool.query(
+      'SELECT photo_path, portrait_path FROM student_ids WHERE user_id = ?',
+      [req.student.id],
+    );
+    if (existing.length) oldPhotoPath = existing[0].portrait_path || existing[0].photo_path;
+
+    await pool.query(
+      `INSERT INTO student_ids
+         (user_id, photo_path, portrait_path, mime_type, student_number, full_name, school, major)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         photo_path = NULL,
+         portrait_path = VALUES(portrait_path),
+         mime_type = VALUES(mime_type),
+         student_number = VALUES(student_number),
+         full_name = VALUES(full_name),
+         school = VALUES(school),
+         major = VALUES(major),
+         updated_at = CURRENT_TIMESTAMP`,
+      [req.student.id, newPhotoPath, validated.mimeType, studentNumber, fullName, school, major],
+    );
+
+    if (oldPhotoPath && oldPhotoPath !== newPhotoPath) {
+      await fs.promises.unlink(path.join(studentIdsFolder, oldPhotoPath)).catch((error) => {
+        if (error.code !== 'ENOENT') console.error('Could not delete replaced student ID:', error);
+      });
+    }
+    return res.json({ message: 'Digital Student ID saved successfully.', hasId: true });
+  } catch (error) {
+    if (newPhotoPath) {
+      await fs.promises.unlink(path.join(studentIdsFolder, newPhotoPath)).catch(() => {});
+    }
+    if (error?.code === 'ER_BAD_FIELD_ERROR' || error?.errno === 1054) {
+      return res.status(503).json({
+        error: 'The student_ids structured fields are missing. Import migrations/007_student_ids_structured_fields.sql through phpMyAdmin.',
+      });
+    }
+    if (error?.message && error.code !== 'ER_NO_SUCH_TABLE') return res.status(400).json({ error: error.message });
+    console.error('Could not save Digital Student ID:', error);
+    return res.status(500).json({ error: 'Could not save the Digital Student ID.' });
+  }
+};
+
+app.post('/api/student-id', requireUser, (req, res, next) => {
+  uploadStudentId.single('portrait')(req, res, (error) => {
+    if (error) {
+      return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
+        error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller.' : error.message,
+      });
+    }
+    next();
+  });
+}, saveStudentIdUpload);
+
+app.put('/api/student-id', requireUser, (req, res, next) => {
+  if (req.is('application/json')) return saveStudentIdUpload(req, res);
+  uploadStudentId.single('portrait')(req, res, (error) => {
+    if (error) {
+      return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
+        error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller.' : error.message,
+      });
+    }
+    next();
+  });
+}, saveStudentIdUpload);
+
+app.get('/api/student-id', requireUser, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT photo_path, portrait_path, mime_type, student_number, full_name, school, major, updated_at FROM student_ids WHERE user_id = ?',
+      [req.student.id],
+    );
+    if (!rows.length) return res.status(404).json({ error: 'No Digital Student ID found.' });
+    if (!rows[0].portrait_path || !rows[0].student_number) {
+      if (rows[0].photo_path) {
+        await fs.promises.unlink(path.join(studentIdsFolder, rows[0].photo_path)).catch(() => {});
+      }
+      await pool.query('DELETE FROM student_ids WHERE user_id = ?', [req.student.id]);
+      return res.status(404).json({ error: 'Legacy original student ID removed. Please create a new digital card.' });
+    }
+    return res.json({
+      hasId: true,
+      studentNumber: rows[0].student_number,
+      fullName: rows[0].full_name,
+      school: rows[0].school,
+      major: rows[0].major,
+      updatedAt: rows[0].updated_at,
+    });
+  } catch (error) {
+    if (error?.code === 'ER_BAD_FIELD_ERROR' || error?.errno === 1054) {
+      return res.status(503).json({
+        error: 'The student_ids structured fields are missing. Import migrations/007_student_ids_structured_fields.sql through phpMyAdmin.',
+      });
+    }
+    console.error('Could not retrieve Digital Student ID metadata:', error);
+    return res.status(500).json({ error: 'Could not retrieve the Digital Student ID.' });
+  }
+});
+
+app.get('/api/student-id/image', requireUser, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT portrait_path, mime_type, student_number FROM student_ids WHERE user_id = ?',
+      [req.student.id],
+    );
+    if (!rows.length || !rows[0].portrait_path || !rows[0].student_number) return res.status(404).json({ error: 'No Digital Student ID found.' });
+    const photoPath = rows[0].portrait_path;
+    if (!/^([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp))$/i.test(photoPath)) {
+      return res.status(400).json({ error: 'Invalid Digital Student ID file.' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Type', rows[0].mime_type);
+    return res.sendFile(photoPath, { root: studentIdsFolder }, (error) => {
+      if (error && !res.headersSent) {
+        return res.status(error.statusCode || 500).json({ error: 'Could not load the Digital Student ID.' });
+      }
+    });
+  } catch (error) {
+    console.error('Could not retrieve Digital Student ID image:', error);
+    return res.status(500).json({ error: 'Could not retrieve the Digital Student ID.' });
+  }
+});
+
+// ========================================
+// CAFETERIA MENU
+// ========================================
+
+const cafeteriaImageFolder = path.join(__dirname, 'uploads', 'cafeteria');
+fs.mkdirSync(cafeteriaImageFolder, { recursive: true });
+
+const uploadCafeteriaImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Only JPG, PNG, and WebP images are allowed.'));
+    }
+    callback(null, true);
+  },
+});
+
+const validateCafeteriaItem = (body) => {
+  const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 150) : '';
+  const description = typeof body?.description === 'string' ? body.description.trim().slice(0, 10000) : null;
+  const categoryId = Number(body?.category_id);
+  const priceText = typeof body?.price === 'string' ? body.price.trim() : String(body?.price ?? '').trim();
+  const isAvailable = body?.is_available === true || body?.is_available === '1' || body?.is_available === 'true';
+  const fieldErrors = {};
+  if (!name) fieldErrors.name = 'Item name is required.';
+  if (!Number.isSafeInteger(categoryId) || categoryId < 1) fieldErrors.category_id = 'Category is required.';
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,3})?$/.test(priceText)) {
+    fieldErrors.price = 'Price must be a non-negative number with up to 3 decimal places.';
+  }
+  if (Object.keys(fieldErrors).length) {
+    const error = new Error(Object.values(fieldErrors)[0]);
+    error.fieldErrors = fieldErrors;
+    throw error;
+  }
+  return { name, description, categoryId, price: priceText, isAvailable };
+};
+
+app.get('/api/cafeteria/categories', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, name, display_order, created_at FROM cafeteria_categories ORDER BY display_order ASC, name ASC',
+    );
+    return res.json({ categories: rows });
+  } catch (error) {
+    if (error?.code === 'ER_NO_SUCH_TABLE') return res.status(503).json({ error: 'Cafeteria migration 010 has not been imported.' });
+    console.error('Could not load cafeteria categories:', error);
+    return res.status(500).json({ error: 'Could not load cafeteria categories.' });
+  }
+});
+
+app.get('/api/cafeteria/items', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT i.id, i.category_id, c.name AS category_name, i.name, i.description, i.price,
+              i.image_path, i.is_available, i.created_at, i.updated_at
+       FROM cafeteria_menu_items i
+       JOIN cafeteria_categories c ON c.id=i.category_id
+       ORDER BY c.display_order ASC, i.name ASC`,
+    );
+    return res.json({
+      items: rows.map((row) => ({
+        ...row,
+        image_url: row.image_path ? `/api/cafeteria/images/${encodeURIComponent(row.image_path)}` : null,
+      })),
+    });
+  } catch (error) {
+    if (error?.code === 'ER_NO_SUCH_TABLE') return res.status(503).json({ error: 'Cafeteria migration 010 has not been imported.' });
+    console.error('Could not load cafeteria items:', error);
+    return res.status(500).json({ error: 'Could not load cafeteria menu.' });
+  }
+});
+
+app.get('/api/cafeteria/images/:filename', (req, res) => {
+  if (!/^([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp))$/i.test(req.params.filename)) {
+    return res.status(400).json({ error: 'Invalid cafeteria image filename.' });
+  }
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.sendFile(req.params.filename, { root: cafeteriaImageFolder });
+});
+
+const saveCafeteriaItem = async (req, res) => {
+  let imagePath = null;
+  try {
+    const item = validateCafeteriaItem(req.body);
+    const [categories] = await pool.query('SELECT id FROM cafeteria_categories WHERE id=?', [item.categoryId]);
+    if (!categories.length) {
+      const error = new Error('Category is required.');
+      error.fieldErrors = { category_id: 'Category is required.' };
+      throw error;
+    }
+    if (req.file) {
+      const buffer = req.file.buffer;
+      let extension = null;
+      if (req.file.mimetype === 'image/jpeg' && buffer[0] === 0xff && buffer[1] === 0xd8) extension = '.jpg';
+      if (req.file.mimetype === 'image/png' && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) extension = '.png';
+      if (req.file.mimetype === 'image/webp' && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') extension = '.webp';
+      if (!extension) return res.status(400).json({ error: 'The cafeteria image content is invalid.' });
+      imagePath = `${crypto.randomUUID()}${extension}`;
+      await fs.promises.writeFile(path.join(cafeteriaImageFolder, imagePath), buffer, { flag: 'wx' });
+    }
+    const [result] = await pool.query(
+      `INSERT INTO cafeteria_menu_items
+       (category_id, name, description, price, image_path, is_available)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [item.categoryId, item.name, item.description, item.price, imagePath, item.isAvailable ? 1 : 0],
+    );
+    return res.status(201).json({ id: result.insertId, message: 'Cafeteria item added.' });
+  } catch (error) {
+    if (imagePath) await fs.promises.unlink(path.join(cafeteriaImageFolder, imagePath)).catch(() => {});
+    if (error instanceof Error) return res.status(400).json({ error: error.message, fieldErrors: error.fieldErrors || undefined });
+    console.error('Could not create cafeteria item:', error);
+    return res.status(500).json({ error: 'Could not create the cafeteria item.' });
+  }
+};
+
+app.post('/api/admin/cafeteria/items', requireAdmin, (req, res) => {
+  uploadCafeteriaImage.single('image')(req, res, (error) => {
+    if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.message });
+    return saveCafeteriaItem(req, res);
+  });
+});
+
+const updateCafeteriaItem = async (req, res) => {
+  const itemId = getPositiveId(req.params.id);
+  let imagePath = null;
+  let oldImagePath = null;
+  try {
+    const item = validateCafeteriaItem(req.body);
+    const [existing] = await pool.query('SELECT id, image_path FROM cafeteria_menu_items WHERE id=?', [itemId]);
+    if (!existing.length) return res.status(404).json({ error: 'Cafeteria item not found.' });
+    oldImagePath = existing[0].image_path;
+    if (req.file) {
+      const buffer = req.file.buffer;
+      let extension = null;
+      if (req.file.mimetype === 'image/jpeg' && buffer[0] === 0xff && buffer[1] === 0xd8) extension = '.jpg';
+      if (req.file.mimetype === 'image/png' && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) extension = '.png';
+      if (req.file.mimetype === 'image/webp' && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') extension = '.webp';
+      if (!extension) return res.status(400).json({ error: 'The cafeteria image content is invalid.' });
+      imagePath = `${crypto.randomUUID()}${extension}`;
+      await fs.promises.writeFile(path.join(cafeteriaImageFolder, imagePath), buffer, { flag: 'wx' });
+    }
+    await pool.query(
+      `UPDATE cafeteria_menu_items
+       SET category_id=?, name=?, description=?, price=?, image_path=COALESCE(?, image_path), is_available=?, updated_at=CURRENT_TIMESTAMP
+       WHERE id=?`,
+      [item.categoryId, item.name, item.description, item.price, imagePath, item.isAvailable ? 1 : 0, itemId],
+    );
+    if (imagePath && oldImagePath && oldImagePath !== imagePath) {
+      await fs.promises.unlink(path.join(cafeteriaImageFolder, oldImagePath)).catch(() => {});
+    }
+    return res.json({ message: 'Cafeteria item updated.' });
+  } catch (error) {
+    if (imagePath) await fs.promises.unlink(path.join(cafeteriaImageFolder, imagePath)).catch(() => {});
+    if (error instanceof Error) return res.status(400).json({ error: error.message, fieldErrors: error.fieldErrors || undefined });
+    console.error('Could not update cafeteria item:', error);
+    return res.status(500).json({ error: 'Could not update the cafeteria item.' });
+  }
+};
+
+app.put('/api/admin/cafeteria/items/:id', requireAdmin, (req, res) => {
+  const contentType = req.get('content-type') || '';
+  if (contentType.includes('multipart/form-data')) {
+    return uploadCafeteriaImage.single('image')(req, res, (error) => {
+      if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.message });
+      return updateCafeteriaItem(req, res);
+    });
+  }
+  return updateCafeteriaItem(req, res);
+});
+
+app.put('/api/admin/cafeteria/items/:id/availability', requireAdmin, async (req, res) => {
+  const itemId = getPositiveId(req.params.id);
+  const isAvailable = req.body?.is_available === true || req.body?.is_available === 1 || req.body?.is_available === '1';
+  await pool.query('UPDATE cafeteria_menu_items SET is_available=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', [isAvailable ? 1 : 0, itemId]);
+  return res.json({ is_available: isAvailable });
+});
+
+app.delete('/api/admin/cafeteria/items/:id', requireAdmin, async (req, res) => {
+  const itemId = getPositiveId(req.params.id);
+  const [existing] = await pool.query('SELECT image_path FROM cafeteria_menu_items WHERE id=?', [itemId]);
+  if (!existing.length) return res.status(404).json({ error: 'Cafeteria item not found.' });
+  await pool.query('DELETE FROM cafeteria_menu_items WHERE id=?', [itemId]);
+  if (existing[0].image_path) await fs.promises.unlink(path.join(cafeteriaImageFolder, existing[0].image_path)).catch(() => {});
+  return res.status(204).end();
+});
+
+app.post('/api/admin/cafeteria/categories', requireAdmin, async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : '';
+  if (!name) return res.status(400).json({ error: 'Category name is required.' });
+  try {
+    const [maxRows] = await pool.query('SELECT COALESCE(MAX(display_order),0) AS max_order FROM cafeteria_categories');
+    const [result] = await pool.query('INSERT INTO cafeteria_categories (name, display_order) VALUES (?, ?)', [name, Number(maxRows[0].max_order) + 1]);
+    return res.status(201).json({ id: result.insertId, name });
+  } catch (error) {
+    if (error?.code === 'ER_DUP_ENTRY') return res.status(400).json({ error: 'A category with this name already exists.' });
+    console.error('Could not create cafeteria category:', error);
+    return res.status(500).json({ error: 'Could not create cafeteria category.' });
+  }
+});
+
+app.delete('/api/admin/cafeteria/categories/:id', requireAdmin, async (req, res) => {
+  const categoryId = getPositiveId(req.params.id);
+  const [items] = await pool.query('SELECT id FROM cafeteria_menu_items WHERE category_id=? LIMIT 1', [categoryId]);
+  if (items.length) return res.status(400).json({ error: 'Cannot delete a category that contains menu items. Reassign or delete the items first.' });
+  await pool.query('DELETE FROM cafeteria_categories WHERE id=?', [categoryId]);
+  return res.status(204).end();
+});
+
+// ========================================
+// CAMPUS EVENTS
+// ========================================
+
+const eventCoverFolder = path.join(__dirname, 'uploads', 'event-covers');
+fs.mkdirSync(eventCoverFolder, { recursive: true });
+
+const uploadEventCover = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Only JPG, PNG, and WebP cover images are allowed.'));
+    }
+    callback(null, true);
+  },
+});
+
+const eventCategories = new Set(['Academic', 'Workshops', 'Career', 'Sports', 'Social', 'Cultural', 'Other']);
+
+const getAmmanToday = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Amman',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+};
+
+const validateCampusEvent = (body, allowPastDate = false) => {
+  const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 200) : '';
+  const description = typeof body?.description === 'string' ? body.description.trim().slice(0, 10000) : null;
+  const category = typeof body?.category === 'string' && eventCategories.has(body.category) ? body.category : null;
+  const eventDate = typeof body?.event_date === 'string' ? body.event_date.trim() : '';
+  const startTime = typeof body?.start_time === 'string' ? body.start_time.trim() : null;
+  const endTime = typeof body?.end_time === 'string' ? body.end_time.trim() : null;
+  const location = typeof body?.location === 'string' ? body.location.trim().slice(0, 255) : null;
+  const organizer = typeof body?.organizer === 'string' ? body.organizer.trim().slice(0, 150) : null;
+  let registrationUrl = typeof body?.registration_url === 'string' ? body.registration_url.trim() : '';
+  if (registrationUrl && !/^https?:\/\//i.test(registrationUrl)) {
+    registrationUrl = `https://${registrationUrl}`;
+  }
+  registrationUrl = registrationUrl ? registrationUrl.slice(0, 1000) : null;
+  const status = ['draft', 'published', 'cancelled'].includes(body?.status) ? body.status : 'draft';
+  const featured = body?.featured === true || body?.featured === '1' || body?.featured === 'true';
+
+  const fieldErrors = {};
+  if (!title) fieldErrors.title = 'Event title is required.';
+  if (!category) fieldErrors.category = 'Choose a valid event category.';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
+    fieldErrors.event_date = 'A valid event date is required.';
+  } else if (!allowPastDate && eventDate < getAmmanToday()) {
+    fieldErrors.event_date = 'Event date cannot be in the past.';
+  }
+  if (startTime && !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(startTime)) {
+    fieldErrors.start_time = 'Invalid start time.';
+  }
+  if (endTime && !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(endTime)) {
+    fieldErrors.end_time = 'Invalid end time.';
+  }
+  if (startTime && endTime && endTime <= startTime) {
+    fieldErrors.end_time = 'End time must be after start time.';
+  }
+  if (registrationUrl) {
+    try {
+      const url = new URL(registrationUrl);
+      if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) throw new Error();
+    } catch {
+      fieldErrors.registration_url = 'Registration URL must be a valid HTTP or HTTPS link.';
+    }
+  }
+
+  if (Object.keys(fieldErrors).length) {
+    const validationError = new Error(Object.values(fieldErrors)[0]);
+    validationError.fieldErrors = fieldErrors;
+    throw validationError;
+  }
+
+  return { title, description, category, eventDate, startTime, endTime, location, organizer, registrationUrl, status, featured };
+};
+
+const getEventCoverUrl = (row) => row.cover_path
+  ? `/api/events/covers/${encodeURIComponent(row.cover_path)}`
+  : null;
+
+app.get('/api/events', async (req, res) => {
+  try {
+    const token = req.get('authorization')?.replace(/^Bearer\s+/i, '');
+    let userId = 0;
+    if (token) {
+      const [payload, signature] = token.split('.');
+      if (payload && signature) {
+        const expectedSignature = crypto
+          .createHmac('sha256', appSessionSecret)
+          .update(payload)
+          .digest('base64url');
+        if (secureEqual(signature, expectedSignature)) {
+          try {
+            const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+            if (Number.isSafeInteger(session.userId) && session.expiresAt > Date.now()) {
+              userId = session.userId;
+            }
+          } catch {}
+        }
+      }
+    }
+    const [rows] = await pool.query(
+      `SELECT e.*, (se.event_id IS NOT NULL) AS saved
+       FROM campus_events e
+       LEFT JOIN student_saved_events se ON se.event_id = e.id AND se.user_id = ?
+       WHERE e.status IN ('published','cancelled')
+       ORDER BY e.event_date ASC, e.start_time ASC`,
+      [userId],
+    );
+    return res.json({
+      events: rows.map((row) => ({
+        ...row,
+        saved: Boolean(row.saved),
+        cover_url: getEventCoverUrl(row),
+      })),
+    });
+  } catch (error) {
+    if (error?.code === 'ER_NO_SUCH_TABLE') return res.status(503).json({ error: 'Campus Events migration 008 has not been imported.' });
+    console.error('Could not load campus events:', error);
+    return res.status(500).json({ error: 'Could not load campus events.' });
+  }
+});
+
+app.get('/api/events/covers/:filename', (req, res) => {
+  if (!/^([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp))$/i.test(req.params.filename)) {
+    return res.status(400).json({ error: 'Invalid cover filename.' });
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  return res.sendFile(req.params.filename, { root: eventCoverFolder });
+});
+
+app.post('/api/events/:id/save', requireUser, async (req, res) => {
+  const eventId = Number(req.params.id);
+  if (!Number.isSafeInteger(eventId) || eventId < 1) return res.status(400).json({ error: 'Invalid event.' });
+  try {
+    const [events] = await pool.query(
+      'SELECT id FROM campus_events WHERE id = ? AND status = ?',
+      [eventId, 'published'],
+    );
+    if (!events.length) return res.status(404).json({ error: 'Event not found.' });
+    await pool.query(
+      'INSERT IGNORE INTO student_saved_events (user_id, event_id) VALUES (?, ?)',
+      [req.student.id, eventId],
+    );
+    return res.status(201).json({ saved: true });
+  } catch (error) {
+    console.error('Could not save campus event:', error);
+    return res.status(500).json({ error: 'Could not save the event.' });
+  }
+});
+
+app.delete('/api/events/:id/save', requireUser, async (req, res) => {
+  const eventId = Number(req.params.id);
+  if (!Number.isSafeInteger(eventId) || eventId < 1) return res.status(400).json({ error: 'Invalid event.' });
+  await pool.query(
+    'DELETE FROM student_saved_events WHERE user_id = ? AND event_id = ?',
+    [req.student.id, eventId],
+  );
+  return res.status(204).end();
+});
+
+app.get('/api/admin/events', requireAdmin, async (req, res) => {
+  try {
+    const [rows] = req.adminRole === 'super_admin'
+      ? await pool.query('SELECT * FROM campus_events ORDER BY event_date DESC, created_at DESC')
+      : await pool.query(
+        'SELECT * FROM campus_events WHERE creator_user_id = ? ORDER BY event_date DESC, created_at DESC',
+        [req.adminId],
+      );
+    return res.json({
+      events: rows.map((row) => ({ ...row, cover_url: getEventCoverUrl(row) })),
+    });
+  } catch (error) {
+    if (error?.code === 'ER_NO_SUCH_TABLE') return res.status(503).json({ error: 'Campus Events migration 008 has not been imported.' });
+    console.error('Could not load admin events:', error);
+    return res.status(500).json({ error: 'Could not load events.' });
+  }
+});
+
+const saveAdminEvent = async (req, res) => {
+  let coverPath = null;
+  try {
+    const event = validateCampusEvent(req.body);
+    if (req.file) {
+      const buffer = req.file.buffer;
+      let extension = null;
+      if (req.file.mimetype === 'image/jpeg' && buffer[0] === 0xff && buffer[1] === 0xd8) extension = '.jpg';
+      if (req.file.mimetype === 'image/png' && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) extension = '.png';
+      if (req.file.mimetype === 'image/webp' && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') extension = '.webp';
+      if (!extension) return res.status(400).json({ error: 'The cover image content is invalid.' });
+      coverPath = `${crypto.randomUUID()}${extension}`;
+      await fs.promises.writeFile(path.join(eventCoverFolder, coverPath), buffer, { flag: 'wx' });
+    }
+
+    const [result] = await pool.query(
+      `INSERT INTO campus_events
+       (title, description, category, event_date, start_time, end_time, location, organizer, registration_url, cover_path, featured, status, source_type, creator_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`,
+      [event.title, event.description, event.category, event.eventDate, event.startTime, event.endTime, event.location, event.organizer, event.registrationUrl, coverPath, event.featured ? 1 : 0, event.status, req.adminId],
+    );
+    return res.status(201).json({ id: result.insertId, message: 'Campus event saved.' });
+  } catch (error) {
+    if (coverPath) await fs.promises.unlink(path.join(eventCoverFolder, coverPath)).catch(() => {});
+    if (error instanceof Error) return res.status(400).json({
+      error: error.message,
+      fieldErrors: error.fieldErrors || undefined,
+    });
+    console.error('Could not create campus event:', error);
+    return res.status(500).json({ error: 'Could not create the event.' });
+  }
+};
+
+app.post('/api/admin/events', requireAdmin, (req, res, next) => {
+  const contentType = req.get('content-type') || '';
+  if (contentType.includes('multipart/form-data')) {
+    return uploadEventCover.single('cover')(req, res, (error) => {
+      if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.message });
+      return saveAdminEvent(req, res);
+    });
+  }
+  return saveAdminEvent(req, res);
+});
+
+const updateAdminEvent = async (req, res) => {
+  const eventId = Number(req.params.id);
+  if (!Number.isSafeInteger(eventId) || eventId < 1) return res.status(400).json({ error: 'Invalid event.' });
+  let coverPath = null;
+  let oldCoverPath = null;
+  try {
+    const [owned] = await pool.query(
+      'SELECT id, creator_user_id, cover_path, event_date FROM campus_events WHERE id = ?',
+      [eventId],
+    );
+    if (!owned.length) return res.status(404).json({ error: 'Event not found.' });
+    if (req.adminRole !== 'super_admin' && owned[0].creator_user_id !== req.adminId) {
+      return res.status(403).json({ error: 'You can only edit your own events.' });
+    }
+    const submittedDate = typeof req.body?.event_date === 'string' ? req.body.event_date.trim() : '';
+    const existingDate = owned[0].event_date instanceof Date
+      ? owned[0].event_date.toISOString().slice(0, 10)
+      : String(owned[0].event_date || '').slice(0, 10);
+    const event = validateCampusEvent(req.body, submittedDate === existingDate);
+    oldCoverPath = owned[0].cover_path;
+    if (req.file) {
+      const buffer = req.file.buffer;
+      let extension = null;
+      if (req.file.mimetype === 'image/jpeg' && buffer[0] === 0xff && buffer[1] === 0xd8) extension = '.jpg';
+      if (req.file.mimetype === 'image/png' && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) extension = '.png';
+      if (req.file.mimetype === 'image/webp' && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') extension = '.webp';
+      if (!extension) return res.status(400).json({ error: 'The cover image content is invalid.' });
+      coverPath = `${crypto.randomUUID()}${extension}`;
+      await fs.promises.writeFile(path.join(eventCoverFolder, coverPath), buffer, { flag: 'wx' });
+    }
+    await pool.query(
+      `UPDATE campus_events
+       SET title=?, description=?, category=?, event_date=?, start_time=?, end_time=?,
+           location=?, organizer=?, registration_url=?, cover_path=COALESCE(?, cover_path), featured=?, status=?, updated_at=CURRENT_TIMESTAMP
+       WHERE id=?`,
+      [event.title, event.description, event.category, event.eventDate, event.startTime, event.endTime, event.location, event.organizer, event.registrationUrl, coverPath, event.featured ? 1 : 0, event.status, eventId],
+    );
+    if (coverPath && oldCoverPath && oldCoverPath !== coverPath) {
+      await fs.promises.unlink(path.join(eventCoverFolder, oldCoverPath)).catch(() => {});
+    }
+    return res.json({ message: 'Campus event updated.' });
+  } catch (error) {
+    if (coverPath) await fs.promises.unlink(path.join(eventCoverFolder, coverPath)).catch(() => {});
+    if (error instanceof Error) return res.status(400).json({
+      error: error.message,
+      fieldErrors: error.fieldErrors || undefined,
+    });
+    console.error('Could not update campus event:', error);
+    return res.status(500).json({ error: 'Could not update the event.' });
+  }
+};
+
+app.put('/api/admin/events/:id', requireAdmin, (req, res) => {
+  const contentType = req.get('content-type') || '';
+  if (contentType.includes('multipart/form-data')) {
+    return uploadEventCover.single('cover')(req, res, (error) => {
+      if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.message });
+      return updateAdminEvent(req, res);
+    });
+  }
+  return updateAdminEvent(req, res);
+});
+
+app.delete('/api/admin/events/:id', requireAdmin, async (req, res) => {
+  const eventId = Number(req.params.id);
+  if (!Number.isSafeInteger(eventId) || eventId < 1) return res.status(400).json({ error: 'Invalid event.' });
+  try {
+    const [owned] = await pool.query(
+      'SELECT id, creator_user_id, cover_path FROM campus_events WHERE id = ?',
+      [eventId],
+    );
+    if (!owned.length) return res.status(404).json({ error: 'Event not found.' });
+    if (req.adminRole !== 'super_admin' && owned[0].creator_user_id !== req.adminId) {
+      return res.status(403).json({ error: 'You can only delete your own events.' });
+    }
+    await pool.query('DELETE FROM campus_events WHERE id = ?', [eventId]);
+    if (owned[0].cover_path) {
+      await fs.promises.unlink(path.join(eventCoverFolder, owned[0].cover_path)).catch(() => {});
+    }
+    return res.status(204).end();
+  } catch (error) {
+    console.error('Could not delete campus event:', error);
+    return res.status(500).json({ error: 'Could not delete the event.' });
+  }
+});
+
+app.delete('/api/student-id', requireUser, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT photo_path, portrait_path FROM student_ids WHERE user_id = ?',
+      [req.student.id],
+    );
+    if (!rows.length) return res.status(404).json({ error: 'No Digital Student ID found.' });
+    await pool.query('DELETE FROM student_ids WHERE user_id = ?', [req.student.id]);
+    const ownedFiles = [rows[0].portrait_path, rows[0].photo_path].filter(Boolean);
+    for (const ownedFile of ownedFiles) {
+      await fs.promises.unlink(path.join(studentIdsFolder, ownedFile)).catch((error) => {
+      if (error.code !== 'ENOENT') console.error('Could not delete student ID file:', error);
+      });
+    }
+    return res.status(204).end();
+  } catch (error) {
+    console.error('Could not remove Digital Student ID:', error);
+    return res.status(500).json({ error: 'Could not remove the Digital Student ID.' });
+  }
+});
+
+const cleanupLegacyStudentIdOriginals = async () => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT user_id, photo_path FROM student_ids WHERE photo_path IS NOT NULL',
+    );
+    for (const row of rows) {
+      if (row.photo_path) {
+        await fs.promises.unlink(path.join(studentIdsFolder, row.photo_path)).catch((error) => {
+          if (error.code !== 'ENOENT') console.error('Could not remove legacy student ID original:', error);
+        });
+      }
+      await pool.query(
+        'UPDATE student_ids SET photo_path = NULL WHERE user_id = ?',
+        [row.user_id],
+      );
+    }
+  } catch (error) {
+    if (error.code !== 'ER_NO_SUCH_TABLE') {
+      console.error('Could not clean legacy student ID originals:', error);
+    }
+  }
+};
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`API Server running at http://0.0.0.0:${PORT}`);
+  cleanupLegacyStudentIdOriginals();
 });
 
 process.on('uncaughtException', (err) => {

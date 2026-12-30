@@ -1,14 +1,15 @@
 import BusTripsDashboard from './BusTripsDashboard';
 import { getCampusRoomOptions, campusRoutePlaces } from './campusNavigation.js';
 import CampusMap3D from './CampusMap3D.jsx';
-import EmailsTab from './EmailsTab';
+import CampusEventsTab from './CampusEventsTab';
+import CafeteriaMenuTab from './CafeteriaMenuTab';
 import ChatbotWidget from './ChatbotWidget';
 import MarketplaceTab from './MarketplaceTab';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell, BookOpen, Building2, CalendarDays, CircleUserRound, GraduationCap,
-  Grid2X2, HeartHandshake, Home, MapPin, Newspaper, Search, Settings,
-  UserRound, Wrench
+  Grid2X2, HeartHandshake, Home, MapPin, Search, Settings,
+  UserRound, Wrench, UtensilsCrossed
 } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -16,6 +17,7 @@ import './App.css';
 import universityLogo from './assets/gju-symbol.svg';
 import { supabase } from './supabase.js';
 import BusDriverControls from './BusDriverControls';
+import StudentIDCard from './StudentIDCard';
 
 export default function App() {
   const [mode, setMode] = useState('signin');
@@ -1639,10 +1641,8 @@ const mapUrl =
     setActiveSection('directory');
     setDirectoryTab('buildings');
   };
-  const [selectedBusId, setSelectedBusId] = useState(demoBuses[0].id);
-  const selectedBus = demoBuses.find((bus) => bus.id === selectedBusId) || demoBuses[0];
-  const mapUrl = `https://maps.google.com/maps?q=${selectedBus.latitude},${selectedBus.longitude}&z=15&output=embed`;
 
+  
   const [categoryFilter, setCategoryFilter] = useState('All items');
   const [foundItems, setFoundItems] = useState([]);
   const [foundDate, setFoundDate] = useState(getLocalDateString);
@@ -1837,61 +1837,6 @@ const mapUrl =
     setOutlookDrafts((current) => append ? [...current, ...result.items] : result.items);
     setOutlookDraftsOffset(result.nextOffset);
   }, [userRequest]);
-
-  useEffect(() => {
-    if (!userToken) return undefined;
-    let isMounted = true;
-    userRequest('/outlook/status')
-      .then(async (status) => {
-        if (!isMounted) return;
-        setOutlookConnection(status);
-        if (status.connected) {
-          try {
-            const result = await userRequest('/outlook/sync', 'POST');
-            if (isMounted && result.imported > 0) {
-              setOutlookMessage(`${result.imported} new Outlook email${result.imported === 1 ? '' : 's'} added to your private drafts.`);
-            }
-          } catch (error) {
-            console.error('Could not sync Outlook on page open.', error);
-            if (isMounted) setOutlookMessage(error.message || 'Could not check Outlook for new email.');
-          }
-        }
-        if (isMounted) await loadOutlookDrafts();
-      })
-      .catch((error) => {
-        console.error('Could not load Outlook connection.', error);
-        if (isMounted) setOutlookMessage(error.message || 'Could not load Outlook connection status.');
-      });
-    return () => { isMounted = false; };
-  }, [loadOutlookDrafts, userRequest, userToken]);
-
-  useEffect(() => {
-    if (!userToken || !outlookConnection?.connected) return undefined;
-    const timer = window.setInterval(() => {
-      loadOutlookDrafts().catch((error) => {
-        console.error('Could not refresh private Outlook email drafts.', error);
-      });
-    }, 2 * 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, [loadOutlookDrafts, outlookConnection?.connected, userToken]);
-
-  useEffect(() => {
-    if (!isAdmin || !adminToken) return;
-    let isMounted = true;
-    adminRequest('/admin/email-news-drafts')
-      .then((drafts) => {
-        if (!Array.isArray(drafts)) throw new Error('The email news drafts API returned an invalid response.');
-        if (isMounted) {
-          setPendingEmailDrafts(drafts);
-          setEmailDraftsLoaded(true);
-        }
-      })
-      .catch((error) => {
-        console.error('Could not load pending email news drafts.', error);
-        if (isMounted) setAdminMessage(error.message || 'Could not load pending email news drafts.');
-      });
-    return () => { isMounted = false; };
-  }, [adminRequest, isAdmin, adminToken]);
 
   const connectOutlook = async () => {
     setIsOutlookBusy(true);
@@ -2600,7 +2545,7 @@ const mapUrl =
         <button type="button" className={activeSection === 'overview' && showTodaySchedule ? 'active' : ''} onClick={() => { setActiveSection('overview'); setShowTodaySchedule(true); }}>
           <CalendarDays aria-hidden="true" /><span>Schedule</span>
         </button>
-        <button type="button" className={activeSection === 'directory' || activeSection === 'bus-tracker' || activeSection === 'news' ? 'active' : ''} onClick={() => setActiveSection('directory')}>
+        <button type="button" className={activeSection === 'directory' || activeSection === 'bus-tracker' ? 'active' : ''} onClick={() => setActiveSection('directory')}>
           <Building2 aria-hidden="true" /><span>Campus</span>
         </button>
         <button type="button" className={activeSection === 'lost-found' || activeSection === 'marketplace' || activeSection === 'reports' ? 'active' : ''} onClick={() => setActiveSection('lost-found')}>
@@ -2755,25 +2700,24 @@ const mapUrl =
             <span aria-hidden="true">▣</span>Bus tracker
           </button>
           <button
-            className={`nav-link${activeSection === 'news' ? ' selected' : ''}`}
+            className={`nav-link${activeSection === 'events' ? ' selected' : ''}`}
             type="button"
             onClick={() => {
               setIsSidebarOpen(false);
-              setActiveSection('news');
+              setActiveSection('events');
             }}
           >
-            <span aria-hidden="true">▤</span>GJU News
+            <span aria-hidden="true">□</span>Events
           </button>
-          {/* تبويب الإيميل الجديد بجانب قسم الأخبار */}
           <button
-            className={`nav-link${activeSection === 'emails' ? ' selected' : ''}`}
+            className={`nav-link${activeSection === 'cafeteria' ? ' selected' : ''}`}
             type="button"
             onClick={() => {
               setIsSidebarOpen(false);
-              setActiveSection('emails');
+              setActiveSection('cafeteria');
             }}
           >
-            <span aria-hidden="true">✉</span>Inbox / Emails
+            <span aria-hidden="true">🍴</span>Cafeteria Menu
           </button>
         </nav>
 
@@ -2808,11 +2752,11 @@ const mapUrl =
                       ? 'GPA calculator'
                       : activeSection === 'bus-tracker'
                         ? 'Bus tracker'
-                        : activeSection === 'news'
-                          ? 'GJU News'
-                          : activeSection === 'emails'
-                            ? 'Student Inbox'
-                            : 'Overview'
+                        : activeSection === 'events'
+                          ? 'Campus Events'
+                        : activeSection === 'cafeteria'
+                          ? 'Cafeteria Menu'
+                        : 'Overview'
               }
             </p>
             </div>
@@ -2857,12 +2801,7 @@ const mapUrl =
                   View today’s courses <span aria-hidden="true">→</span>
                 </button>
               </div>
-              <div className="hero-art" aria-hidden="true">
-                <span className="hero-sun" />
-                <span className="hero-book book-back" />
-                <span className="hero-book book-front"><i /><i /><i /></span>
-                <span className="hero-star">✳</span>
-              </div>
+              <StudentIDCard userToken={userToken} studentName={studentName} />
             </section>
 
             <section className="overview-grid" aria-label="Semester overview">
@@ -2884,10 +2823,11 @@ const mapUrl =
               </div>
               <div className="quick-access-grid">
                 <button type="button" onClick={() => setActiveSection('marketplace')}><HeartHandshake aria-hidden="true" /><span>Marketplace</span></button>
+                <button type="button" onClick={() => setActiveSection('events')}><CalendarDays aria-hidden="true" /><span>Events</span></button>
+                <button type="button" onClick={() => setActiveSection('cafeteria')}><UtensilsCrossed aria-hidden="true" /><span>Cafeteria Menu</span></button>
                 <button type="button" onClick={() => setActiveSection('lost-found')}><Search aria-hidden="true" /><span>Lost &amp; Found</span></button>
                 <button type="button" onClick={() => setActiveSection('reports')}><Wrench aria-hidden="true" /><span>Report issue</span></button>
                 <button type="button" onClick={() => setActiveSection('bus-tracker')}><MapPin aria-hidden="true" /><span>Bus tracker</span></button>
-                <button type="button" onClick={() => setActiveSection('news')}><Newspaper aria-hidden="true" /><span>GJU News</span></button>
                 <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('unimate:ask-ai', { detail: 'Open the UniMate AI assistant.' }))}><GraduationCap aria-hidden="true" /><span>AI assistant</span></button>
               </div>
             </section>
@@ -3669,15 +3609,21 @@ const mapUrl =
           </div>
         ) : activeSection === 'bus-tracker' ? (
           <BusTripsDashboard userToken={userToken} />
-        ) : activeSection === 'emails' ? (
-          /* تبويب الإيميل */
+        ) : activeSection === 'events' ? (
           <div className="dashboard-content">
-            <EmailsTab
-              onSummarizeEmail={(email) => {
-                window.dispatchEvent(new CustomEvent('unimate:ask-ai', {
-                  detail: `Please summarize this email from ${email.sender} with subject "${email.subject}": ${email.preview}`
-                }));
-              }}
+            <CampusEventsTab
+              userToken={userToken}
+              adminToken={adminToken}
+              isAdmin={isAdmin}
+              isSuperAdmin={isSuperAdmin}
+            />
+          </div>
+        ) : activeSection === 'cafeteria' ? (
+          <div className="dashboard-content">
+            <CafeteriaMenuTab
+              adminToken={adminToken}
+              isAdmin={isAdmin}
+              isSuperAdmin={isSuperAdmin}
             />
           </div>
         ) : activeSection === 'manage-students' && isSuperAdmin ? (
@@ -4099,7 +4045,7 @@ await loadCampusReports();
               </div>
             </section>
           </div>
-        ) : (
+        ) : false ? (
 
           <div className="dashboard-content news-content">
             <section className="news-hero">
@@ -4354,7 +4300,7 @@ await loadCampusReports();
               )}
             </section>
           </div>
-        )}
+        ) : null}
       </section>
 
       {/* الشات بوت العائم مع الوصول الكامل لبيانات النظام */}

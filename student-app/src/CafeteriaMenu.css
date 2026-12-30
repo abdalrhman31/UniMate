@@ -1,0 +1,83 @@
+.cafeteria-page { max-width:1180px; margin:0 auto; }
+.cafeteria-hero { min-height:150px; display:flex; align-items:center; justify-content:space-between; gap:20px; padding:28px 32px; box-sizing:border-box; border-radius:18px; color:#fff; background:linear-gradient(125deg,#103754,#174f7e 58%,#1f6bad); box-shadow:0 16px 34px rgba(16,55,84,.16); }
+.cafeteria-hero span { color:#f4c65b; font-size:10px; font-weight:800; letter-spacing:1.4px; }
+.cafeteria-hero h1 { margin:7px 0 5px; font-size:32px; }
+.cafeteria-hero p { margin:0; color:#d9e7f1; }
+.cafeteria-hero-actions { display:flex; align-items:center; gap:8px; }
+.cafeteria-add-button,.cafeteria-category-button { min-height:44px; display:inline-flex; align-items:center; gap:7px; border:0; border-radius:9px; padding:0 14px; cursor:pointer; font-weight:850; }
+.cafeteria-add-button { background:#f4c65b; color:#15344f; }
+.cafeteria-category-button { border:1px solid rgba(255,255,255,.35); background:rgba(255,255,255,.10); color:#fff; }
+.cafeteria-toolbar { margin:18px 0 12px; }
+.cafeteria-search { display:flex; max-width:520px; align-items:center; gap:8px; padding:0 12px; border:1px solid #dbe5ec; border-radius:10px; background:#fff; color:#6d8293; }
+.cafeteria-search input { width:100%; height:44px; border:0; outline:0; color:#173650; }
+.cafeteria-categories { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:16px; }
+.cafeteria-categories button { min-height:38px; padding:0 12px; border:1px solid #dbe5ec; border-radius:999px; background:#fff; color:#557087; cursor:pointer; }
+.cafeteria-categories button.active { border-color:#174f7e; background:#174f7e; color:#fff; }
+.cafeteria-state { min-height:220px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; border:1px dashed #cad8e3; border-radius:14px; color:#71879a; background:#fff; }
+.cafeteria-state.error { border-style:solid; border-color:#dcb0b0; color:#983737; }
+.cafeteria-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+.cafeteria-card { overflow:hidden; border:1px solid #dde7ef; border-radius:14px; background:#fff; box-shadow:0 10px 24px rgba(28,67,96,.07); }
+.cafeteria-image { position:relative; height:180px; overflow:hidden; background:linear-gradient(135deg,#edf4f8,#dceaf3); }
+.cafeteria-image img { width:100%; height:100%; object-fit:cover; }
+.cafeteria-image-fallback { height:100%; display:grid; place-items:center; color:#174f7e; }
+.cafeteria-availability { position:absolute; top:10px; left:10px; padding:5px 8px; border-radius:999px; font-size:10px; font-weight:900; }
+.cafeteria-availability.available { background:#eaf7ef; color:#28734a; }
+.cafeteria-availability.sold-out { background:#fff0f0; color:#9a3535; }
+.cafeteria-item-menu { position:absolute; z-index:3; top:8px; right:8px; }
+.cafeteria-item-menu > button { width:36px; height:36px; display:grid; place-items:center; border:0; border-radius:50%; background:#fff; color:#174f7e; cursor:pointer; box-shadow:0 5px 14px rgba(28,67,96,.12); }
+.cafeteria-item-menu-popover { position:absolute; top:42px; right:0; width:170px; display:grid; gap:2px; padding:6px; border:1px solid #dbe5ec; border-radius:10px; background:#fff; box-shadow:0 12px 28px rgba(28,67,96,.16); }
+.cafeteria-item-menu-popover button { min-height:36px; display:flex; align-items:center; gap:7px; border:0; border-radius:7px; background:#fff; color:#174f7e; cursor:pointer; text-align:left; }
+.cafeteria-item-menu-popover button.danger { color:#9a3535; }
+.cafeteria-card-copy { padding:15px; }
+.cafeteria-category { color:#b58a1d; font-size:10px; font-weight:900; text-transform:uppercase; }
+.cafeteria-card-copy h2 { margin:5px 0 6px; color:#173650; font-size:17px; }
+.cafeteria-card-copy p { min-height:38px; margin:0 0 10px; color:#71879a; font-size:12px; line-height:1.55; }
+.cafeteria-card-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.cafeteria-card-footer strong { color:#174f7e; }
+.cafeteria-card-footer small { color:#71879a; }
+.cafeteria-modal-backdrop { position:fixed; z-index:10000; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; box-sizing:border-box; background:rgba(0,0,0,.55); backdrop-filter:blur(6px); }
+.cafeteria-modal,.cafeteria-confirm-modal { position:relative; width:100%; max-width:640px; max-height:90dvh; overflow-y:auto; box-sizing:border-box; border-radius:20px; background:#fff; box-shadow:0 24px 70px rgba(4,24,44,.35); }
+.cafeteria-modal-close { position:absolute; z-index:3; top:12px; right:12px; width:36px; height:36px; display:grid; place-items:center; border:0; border-radius:50%; background:#edf3f7; color:#174f7e; cursor:pointer; }
+.cafeteria-modal-heading { padding:20px 22px 14px; border-bottom:1px solid #edf2f6; }
+.cafeteria-modal-heading span { color:#b58a1d; font-size:9px; font-weight:900; letter-spacing:1.2px; }
+.cafeteria-modal-heading h2 { margin:4px 0 0; color:#173650; }
+.cafeteria-form { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:18px 22px; }
+.cafeteria-form label { display:flex; flex-direction:column; gap:6px; color:#557087; font-size:12px; font-weight:800; }
+.cafeteria-form input,.cafeteria-form select,.cafeteria-form textarea { width:100%; min-height:42px; box-sizing:border-box; border:1px solid #d8e4ec; border-radius:8px; padding:8px 10px; color:#173650; font-family:inherit; }
+.cafeteria-form textarea { min-height:90px; resize:vertical; }
+.cafeteria-form input.invalid,.cafeteria-form select.invalid { border-color:#b94a48; box-shadow:0 0 0 2px rgba(185,74,72,.08); }
+.cafeteria-form label small { color:#b94a48; font-size:11px; }
+.cafeteria-description { grid-column:1 / 3; }
+.cafeteria-form-error { margin:12px 22px 0; color:#b94a48; font-size:12px; }
+.cafeteria-modal-actions { display:flex; justify-content:flex-end; gap:8px; padding:14px 22px 20px; border-top:1px solid #edf2f6; }
+.cafeteria-modal-actions button { min-height:44px; border:1px solid #d3e0e9; border-radius:9px; padding:0 14px; background:#fff; color:#174f7e; cursor:pointer; font-weight:800; }
+.cafeteria-modal-actions button.primary { border-color:#174f7e; background:#174f7e; color:#fff; }
+.cafeteria-category-modal { max-width:520px; }
+.cafeteria-category-list { display:grid; gap:7px; max-height:300px; overflow-y:auto; padding:18px 22px 8px; }
+.cafeteria-category-list div { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; border:1px solid #dbe5ec; border-radius:9px; }
+.cafeteria-category-list button { width:34px; height:34px; display:grid; place-items:center; border:0; border-radius:50%; background:#fff1f1; color:#9a3535; cursor:pointer; }
+.cafeteria-category-add { display:flex; gap:8px; padding:12px 22px 18px; }
+.cafeteria-category-add input { flex:1; min-height:42px; border:1px solid #d8e4ec; border-radius:8px; padding:0 10px; }
+.cafeteria-category-add button { min-width:70px; border:0; border-radius:8px; background:#174f7e; color:#fff; cursor:pointer; }
+.cafeteria-confirm-modal { max-width:440px; padding:24px; text-align:center; }
+.cafeteria-confirm-modal h2 { margin:8px 0; color:#173650; }
+.cafeteria-confirm-modal p { color:#557087; }
+.cafeteria-confirm-actions { display:flex; justify-content:center; gap:8px; margin-top:18px; }
+.cafeteria-confirm-actions button { min-height:42px; min-width:110px; border:1px solid #d3e0e9; border-radius:9px; background:#fff; color:#174f7e; cursor:pointer; font-weight:800; }
+.cafeteria-confirm-actions button.danger { border-color:#9a3535; background:#9a3535; color:#fff; }
+@media (max-width:900px) { .cafeteria-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:620px) {
+  .cafeteria-hero { min-height:150px; flex-direction:column; align-items:flex-start; padding:22px 20px; }
+  .cafeteria-hero h1 { font-size:26px; }
+  .cafeteria-hero-actions { width:100%; flex-direction:column-reverse; align-items:stretch; }
+  .cafeteria-hero-actions button { width:100%; justify-content:center; }
+  .cafeteria-categories { flex-wrap:nowrap; overflow-x:auto; padding-bottom:5px; }
+  .cafeteria-categories button { flex:0 0 auto; }
+  .cafeteria-grid { grid-template-columns:1fr; }
+  .cafeteria-modal-backdrop { padding:10px; }
+  .cafeteria-modal { max-height:94dvh; }
+  .cafeteria-form { grid-template-columns:1fr; }
+  .cafeteria-description { grid-column:1; }
+  .cafeteria-modal-actions { flex-direction:column-reverse; }
+  .cafeteria-modal-actions button { width:100%; }
+}
